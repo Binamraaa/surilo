@@ -995,9 +995,9 @@ const tick = (i, t) => {
 function playable(progression) {
   const r = state.rhythm, t = state.tempo;
   if (!r) return { notes: state.notes, progression, clicks: null, toHum: null, beat: null };
-  const per = stepsPerBeat(t.sig);
-  const eighth = secondsPerBeat(t.bpm, t.sig) / per;
-  const at = (e) => e * eighth;
+  const per = r.per; // the grid of the written notes: sixteenths per beat
+  const step = secondsPerBeat(t.bpm, t.sig) / per;
+  const at = (e) => e * step;
   const last = r.notes[r.notes.length - 1];
   const notes = state.notes.map((n, i) => ({ ...n, start: at(r.notes[i].e), end: at(r.notes[i].e + r.notes[i].len) - 0.03 }));
   const prog = progression && progression.map((p) => ({ ...p, start: at(Math.max(p.at ?? r.notes[p.firstIndex].e, r.notes[0].e)), end: at(last.e + last.len) }));
@@ -1009,7 +1009,8 @@ function playable(progression) {
       clicks.push({ t: at(b * per), level: accentLevel(((b % bpb) + bpb) % bpb, t.sig) });
     }
   }
-  return { notes, progression: prog, clicks, toHum: (x) => t.secondsAt(x / eighth / per),
+  const eighth = secondsPerBeat(t.bpm, t.sig) / stepsPerBeat(t.sig);
+  return { notes, progression: prog, clicks, toHum: (x) => t.secondsAt(x / step / per),
     // The chords are played to the beat: quarter notes, or the six eighths of a 6/8 bar.
     beat: t.sig === '6/8' ? { pulse: eighth, bar: 6, six: true } : { pulse: eighth * 2, bar: beatsPerBar(t.sig), six: false } };
 }

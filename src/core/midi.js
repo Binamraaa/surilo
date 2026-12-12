@@ -7,7 +7,7 @@
 
 const PPQ = 480;
 const BPM = 120;
-const EIGHTH = PPQ / 2;
+const SIXTEENTH = PPQ / 4;
 const ticks = (sec) => Math.max(0, Math.round((sec * BPM / 60) * PPQ));
 
 const vlq = (n) => {
@@ -50,7 +50,7 @@ export function toMidiFile(notes, progression = [], { rhythm = null, tempo = nul
   const grid = rhythm && tempo;
   // On the grid: ticks from bar 1 beat 1 (or from the pickup bar, if the tune starts early).
   const from = grid ? Math.min(0, rhythm.bars.first * rhythm.barLen) : 0;
-  const tickOfE = (e) => (e - from) * EIGHTH;
+  const tickOfE = (e) => (e - from) * SIXTEENTH; // e: sixteenths
   const offset = notes.length ? notes[0].start : 0;
   const conductor = track(grid
     ? [tempoEvent(tempo.sig === '6/8' ? tempo.bpm * 1.5 : tempo.bpm), { tick: 0, order: 0, bytes: [0xff, 0x58, 0x04, ...SIG_EVENT[tempo.sig]] }]

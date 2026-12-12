@@ -14,8 +14,8 @@ const nameParts = (midi, flats) => {
 
 // ---------------- Note blocks ----------------
 
-const NOTE_GLYPH = { whole: '𝅝', half: '𝅗𝅥', quarter: '♩', eighth: '♪' };
-const NOTE_WORD = { whole: 'whole note', half: 'half note', quarter: 'quarter note', eighth: 'eighth note' };
+const NOTE_GLYPH = { whole: '𝅝', half: '𝅗𝅥', quarter: '♩', eighth: '♪', sixteenth: '𝅘𝅥𝅯' };
+const NOTE_WORD = { whole: 'whole note', half: 'half note', quarter: 'quarter note', eighth: 'eighth note', sixteenth: 'sixteenth note' };
 /** "♩." / "♩‿♪" and "dotted quarter note" / "quarter note tied to an eighth note". */
 export function valueLabel(pieces) {
   const glyph = pieces.map((p) => NOTE_GLYPH[p.value.base] + (p.value.dots ? '.' : '')).join('‿');
@@ -29,8 +29,8 @@ export function blocksView({ notes, fingering, chordsAt, flats, instrument, acti
     const { letter, octave } = nameParts(n.midi, flats);
     const dur = n.end - n.start;
     const t = rhythm?.notes[i];
-    // With a beat, a block's width follows its length in beats (one eighth = 16 px).
-    const w = t ? Math.round(Math.max(62, Math.min(190, 30 + t.len * 16))) : Math.round(Math.max(62, Math.min(150, 50 + dur * 60)));
+    // With a beat, a block's width follows its length in beats (one sixteenth = 8 px).
+    const w = t ? Math.round(Math.max(62, Math.min(190, 30 + t.len * 8))) : Math.round(Math.max(62, Math.min(150, 50 + dur * 60)));
     const val = t ? valueLabel(t.pieces) : null;
     const f = fingering[i];
     const sub = instrument === 'guitar' && f
@@ -191,7 +191,7 @@ export function staffView({ notes, flats, instrument, chordsAt, active, selected
 
 /**
  * The staff with real rhythm, for a hum with a beat: time signature, bar lines,
- * note values (hollow heads for halves and wholes, flags or beams for eighths,
+ * note values (hollow heads for halves and wholes, flags or beams for eighths and sixteenths,
  * dots, ties across beats and bar lines) and rests. Wraps onto new lines to fit
  * `width`, a few bars per line.
  */
@@ -203,7 +203,9 @@ export function rhythmStaffView({ notes, rhythm, flats, instrument, chordsAt, ac
   const bass = instrument !== 'guitar' && sorted[sorted.length >> 1] < 57;
   const bottomStep = bass ? 18 : 30;
   const gap = 10, top = 46;
-  const EW = 24;                          // px per eighth note
+  // px per sixteenth: a bar with sixteenths in it gets more room, so their heads don't touch.
+  const quick = rhythm.notes.some((t) => t.pieces.some((p) => p.e % 2 || p.len % 2));
+  const EW = quick ? 17 : 12;
   const barW = 18 + barLen * EW;          // room after the bar line, then the notes
   const clefW = 50, sigW = 26;
   const perLine = Math.max(1, Math.floor((width - clefW - sigW - 16) / barW));
@@ -259,9 +261,10 @@ export function rhythmStaffView({ notes, rhythm, flats, instrument, chordsAt, ac
     items.push({ ...p, i, k, step, accidental: k === 0 ? accidental : '', ...pl, cy: yOf(pl.line, step) });
   }));
 
-  // Beams: eighths side by side within one beat (one dotted quarter in 6/8).
-  const group = sig === '6/8' ? 3 : 2;
-  const plain = (p) => p.value.base === 'eighth' && !p.value.dots;
+  // Beams: eighths and sixteenths side by side within one beat (one dotted quarter in 6/8).
+  // Sixteenths get a second beam (a short stub on a lone one).
+  const group = rhythm.per * (sig === '6/8' ? 3 : 1);
+  const plain = (p) => p.value.base === 'sixteenth' || p.value.base === 'eighth';
   const beamOf = new Map();
   for (let j = 0; j < items.length; j++) {
     const a = items[j];
@@ -269,8 +272,8 @@ export function rhythmStaffView({ notes, rhythm, flats, instrument, chordsAt, ac
     const run = [a];
     const gid = Math.floor(a.e / group);
     while (j + 1 < items.length) {
-      const b = items[j + 1];
-      if (!plain(b) || b.e !== run[run.length - 1].e + 1 || Math.floor(b.e / group) !== gid || barOf(b.e) !== barOf(a.e)) break;
+      const b = items[j + 1], prev = run[run.length - 1];
+      if (!plain(b) || b.e !== prev.e + prev.len || Math.floor(b.e / group) !== gid || barOf(b.e) !== barOf(a.e)) break;
       run.push(b);
       j++;
     }
@@ -278,8 +281,18 @@ export function rhythmStaffView({ notes, rhythm, flats, instrument, chordsAt, ac
     const up = run.reduce((s, p) => s + p.step, 0) / run.length < middle;
     const end = up ? Math.min(...run.map((p) => p.cy)) - 28 : Math.max(...run.map((p) => p.cy)) + 28;
     for (const p of run) beamOf.set(p, { up, end });
-    const xs = run.map((p) => (up ? p.x + 5.8 : p.x - 5.8));
-    g += `<line x1="${xs[0]}" x2="${xs[xs.length - 1]}" y1="${end}" y2="${end}" style="stroke:var(--ink)" stroke-width="4"/>`;
+    const sx = (p) => (up ? p.x + 5.8 : p.x - 5.8);
+    g += `<line x1="${sx(run[0])}" x2="${sx(run[run.length - 1])}" y1="${end}" y2="${end}" style="stroke:var(--ink)" stroke-width="4"/>`;
+    const y2 = up ? end + 6 : end - 6;
+    for (let q = 0; q < run.length; q++) {
+      if (run[q].value.base !== 'sixteenth') continue;
+      let r = q;
+      while (r + 1 < run.length && run[r + 1].value.base === 'sixteenth') r++;
+      // A lone sixteenth points its stub at its neighbour in the beam.
+      const [x1, x2] = r > q ? [sx(run[q]), sx(run[r])] : q > 0 ? [sx(run[q]) - 8, sx(run[q])] : [sx(run[q]), sx(run[q]) + 8];
+      g += `<line x1="${x1}" x2="${x2}" y1="${y2}" y2="${y2}" style="stroke:var(--ink)" stroke-width="4"/>`;
+      q = r;
+    }
   }
 
   items.forEach((p, j) => {
@@ -299,10 +312,12 @@ export function rhythmStaffView({ notes, rhythm, flats, instrument, chordsAt, ac
       const sx = up ? cx + 5.8 : cx - 5.8;
       const sy = beam ? beam.end : up ? cy - 30 : cy + 30;
       g += `<line x1="${sx}" x2="${sx}" y1="${cy}" y2="${sy}" style="stroke:${color}" stroke-width="1.3"/>`;
-      if (p.value.base === 'eighth' && !beam) {
+      const flags = beam ? 0 : p.value.base === 'eighth' ? 1 : p.value.base === 'sixteenth' ? 2 : 0;
+      for (let f = 0; f < flags; f++) {
+        const fy = up ? sy + f * 7 : sy - f * 7;
         g += up
-          ? `<path d="M${sx} ${sy} q 2 7 8 10 q 3 3 1 9" fill="none" style="stroke:${color}" stroke-width="1.6"/>`
-          : `<path d="M${sx} ${sy} q 2 -7 8 -10 q 3 -3 1 -9" fill="none" style="stroke:${color}" stroke-width="1.6"/>`;
+          ? `<path d="M${sx} ${fy} q 2 7 8 10 q 3 3 1 9" fill="none" style="stroke:${color}" stroke-width="1.6"/>`
+          : `<path d="M${sx} ${fy} q 2 -7 8 -10 q 3 -3 1 -9" fill="none" style="stroke:${color}" stroke-width="1.6"/>`;
       }
     }
     // A tie curves to the next piece of the same note (or off the end of the line).
@@ -322,7 +337,7 @@ export function rhythmStaffView({ notes, rhythm, flats, instrument, chordsAt, ac
   });
 
   // Rests, on the middle of the staff.
-  const REST = { quarter: '𝄽', eighth: '𝄾' };
+  const REST = { quarter: '𝄽', eighth: '𝄾', sixteenth: '𝄿' };
   for (const r of rhythm.rests) {
     const pl = place(r.e);
     const mid = yOf(pl.line, middle);

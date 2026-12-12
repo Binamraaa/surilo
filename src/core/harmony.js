@@ -163,7 +163,7 @@ const HELD_SECONDS = 0.6;
 
 function buildSpans(notes, slots, moods) {
   const spans = [];
-  // Bar slots know which notes fall on strong beats (`accents`), and where they start (`e0`, in eighths).
+  // Bar slots know which notes fall on strong beats (`accents`), and where they start (`e0`, in sixteenths).
   const onBeats = (slot, idx) => (slot.accents ? slot.accents.filter((k) => idx.includes(k)) : null);
   slots.forEach((slot, i) => {
     const mood = moods[i];
@@ -475,7 +475,7 @@ function explain(notes, sp, cand, home) {
  * @param {number} [o.variations]  how many different progressions to return
  * @param {boolean} [o.lift]  end on the major home chord if the melody allows (a journey's Picardy lift)
  * @returns {Array<Array<{slotIndex, slots, at, start, end, firstIndex, noteCount, chord, roman, borrowed, clash,
- *   pivot, turnaround, lift, why, mood, strong}>>}  at: where the chord starts in eighths, with bar slots
+ *   pivot, turnaround, lift, why, mood, strong}>>}  at: where the chord starts in sixteenths, with bar slots
  *   the variations, best first; each is the list of chords in time order
  */
 export function harmonise(notes, { home = null, slots = null, journey = 'bright', variations = 3, lift = false } = {}) {

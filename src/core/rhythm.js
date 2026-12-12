@@ -84,6 +84,9 @@ function quadFit(pts) {
 /** The snapping grid is eighth notes: half a beat in 4/4 and 3/4; in 6/8 a beat already is one. */
 export const stepsPerBeat = (sig) => (sigOf(sig).unit === 'eighth' ? 1 : 2);
 
+/** Notes closer than this (in eighths; a sixteenth is 0.5) to the note before or after are quick: a fast run, written in sixteenths. */
+const QUICK = 0.62;
+
 /**
  * How consistently early (−) or late (+) a set of onsets is against a grid of
  * `step` seconds: the circular median of each onset's distance from its nearest
@@ -111,6 +114,8 @@ export function gridOffset(onsets, step) {
  *    change, but only gradually, and within ±limit of the chosen BPM).
  * 2. Then it refits around every note, looking both ways, and reassigns the steps,
  *    until nothing moves.
+ * A quick note (less than 0.62 of a step from its neighbour: a fast run, a dotted rhythm)
+ * may sit halfway between two steps, on a sixteenth.
  *
  * @param {number[]} onsets  note starts in seconds, where 0 is bar 1 beat 1 of the click
  * @param {object} o
@@ -128,6 +133,9 @@ export function trackTempo(onsets, { bpm, sig = '4/4', limit = 0.12 } = {}) {
   const lo = s0 / (1 + limit), hi = s0 / (1 - limit);
   const W = 2 * beatsPerBar(sig) * sub;         // about two bars, in steps
   const ts = [...onsets].sort((a, b) => a - b);
+  // A quick note (a fast run, a dotted rhythm) may sit halfway between two steps: a sixteenth.
+  const quick = ts.map((t, i) => (i > 0 && t - ts[i - 1] < QUICK * s0) || (i < ts.length - 1 && ts[i + 1] - t < QUICK * s0));
+  const snap = (x, i) => (quick[i] ? Math.round(x * 2) / 2 : Math.round(x));
 
   // Straight-line fit t ≈ a + b·k, weighted towards k0, with the slope kept in range.
   const fit = (pts, k0) => {
@@ -157,7 +165,7 @@ export function trackTempo(onsets, { bpm, sig = '4/4', limit = 0.12 } = {}) {
     if (recent.length >= 3) m = fit(recent, last);
     else if (recent.length) m = { a: recent.reduce((s, [k, tt]) => s + tt - k * s0, 0) / recent.length, b: s0 };
     else m = { a: off0, b: s0 };
-    let k = Math.round((t - m.a) / m.b);
+    let k = snap((t - m.a) / m.b, i);
     if (i && k < last) k = last;
     ks.push(k);
   });
@@ -200,7 +208,7 @@ export function trackTempo(onsets, { bpm, sig = '4/4', limit = 0.12 } = {}) {
 
   let knots = knotsFor(ks);
   for (let it = 0; it < 4; it++) {
-    const next = ts.map((t) => Math.round(stepAt(knots, t)));
+    const next = ts.map((t, i) => snap(stepAt(knots, t), i));
     for (let j = 1; j < next.length; j++) if (next[j] < next[j - 1]) next[j] = next[j - 1];
     if (next.every((k, j) => k === ks[j])) break;
     ks = next;
@@ -232,33 +240,44 @@ export function trackTempo(onsets, { bpm, sig = '4/4', limit = 0.12 } = {}) {
 
 // ---------- Note values ----------
 
-// Lengths in eighth notes, and how each is written.
+// Lengths in sixteenth notes, and how each is written.
 const VALUE_OF = {
-  8: { base: 'whole', dots: 0 }, 6: { base: 'half', dots: 1 }, 4: { base: 'half', dots: 0 },
-  3: { base: 'quarter', dots: 1 }, 2: { base: 'quarter', dots: 0 }, 1: { base: 'eighth', dots: 0 },
+  16: { base: 'whole', dots: 0 }, 12: { base: 'half', dots: 1 }, 8: { base: 'half', dots: 0 },
+  6: { base: 'quarter', dots: 1 }, 4: { base: 'quarter', dots: 0 }, 3: { base: 'eighth', dots: 1 },
+  2: { base: 'eighth', dots: 0 }, 1: { base: 'sixteenth', dots: 0 },
 };
-// Which lengths each time signature writes, longest first.
-const LENGTHS = { '4/4': [8, 6, 4, 3, 2, 1], '3/4': [6, 4, 3, 2, 1], '6/8': [6, 3, 2, 1] };
+// Which lengths each time signature writes, longest first (in sixteenths).
+const LENGTHS = { '4/4': [16, 12, 8, 6, 4, 3, 2, 1], '3/4': [12, 8, 6, 4, 3, 2, 1], '6/8': [12, 6, 4, 3, 2, 1] };
 
-/** Can a note of `len` eighths start `pos` eighths into the bar and still be easy to read? */
+/** Can a note of `len` sixteenths start `pos` sixteenths into the bar and still be easy to read? */
 function sitsWell(sig, pos, len) {
   if (len === 1) return true;
+  const group = sig === '6/8' ? 6 : 4; // a beat (a dotted quarter in 6/8)
+  // An eighth or a dotted eighth off the eighth grid stays inside its beat.
+  if (len <= 3 && (pos % 2 || len === 3)) return (pos % group) + len <= group;
+  if (pos % 2 || len % 2) return false;
+  // Everything else sits on the eighth grid: the rules for eighths and longer.
+  const p = pos / 2, l = len / 2;
+  if (l === 1) return true;
   if (sig === '6/8') {
-    if (len === 6) return pos === 0;
-    if (len === 3) return pos % 3 === 0;
-    return pos % 3 <= 1; // a quarter stays inside its dotted-quarter group
+    if (l === 6) return p === 0;
+    if (l === 3) return p % 3 === 0;
+    return p % 3 <= 1; // a quarter stays inside its dotted-quarter group
   }
-  if (len >= 6) return pos === 0;
-  if (len === 4) return sig === '4/4' ? pos % 4 === 0 : pos % 2 === 0;
-  return pos % 2 === 0; // quarters and dotted quarters start on a beat
+  if (l >= 6) return p === 0;
+  if (l === 4) return sig === '4/4' ? p % 4 === 0 : p % 2 === 0;
+  return p % 2 === 0; // quarters and dotted quarters start on a beat
 }
 
 /**
  * Snap notes to the beat and write them as note values, ties and rests.
  *
- * 1. Each start goes to the nearest eighth; two notes never share one (the later moves on).
- * 2. Each end goes to the nearest eighth, at least an eighth after the start. A gap of
- *    less than an eighth before the next note closes up (hummed notes are legato).
+ * 1. Each start goes to the nearest eighth. A quick note (less than 0.62 of an eighth from
+ *    the note before or after it) goes to the nearest sixteenth instead, so a fast run is
+ *    written as sixteenths rather than pushing the rest of the tune late. Two notes never
+ *    share a start (the later moves on a sixteenth).
+ * 2. Each end goes to the nearest eighth (sixteenth for a quick note), after the start.
+ *    A gap of less than an eighth before the next note closes up (hummed notes are legato).
  * 3. Notes and the rests between them are split into values you can write: at bar
  *    lines, and at the middle of a 4/4 bar (or between the two dotted-quarter groups of
  *    a 6/8 bar) unless the note starts the bar and fills it out; the pieces are tied.
@@ -269,26 +288,29 @@ function sitsWell(sig, pos, len) {
  * @returns {{sig:string, per:number, barLen:number, bars:{first:number, count:number},
  *   notes: Array<{beat:number, beats:number, e:number, len:number, pieces:Array<{e, len, beat, beats, value:{base, dots}, tie:boolean}>}>,
  *   rests: Array<{e, len, beat, beats, value:{base, dots}, bar?:boolean}>} | null}
- *   e / len: position and length in eighth notes; beat / beats: the same in beats
+ *   e / len: position and length in sixteenth notes (per = sixteenths per beat); beat / beats: the same in beats
  */
 export function quantize(notes, { sig = '4/4', beatAt }) {
   if (!notes.length) return null;
-  const per = stepsPerBeat(sig);               // eighths per beat
-  const barLen = beatsPerBar(sig) * per;      // eighths per bar: 8, 6 or 6
-  const mid = sig === '4/4' ? 4 : sig === '6/8' ? 3 : null;
+  const per = stepsPerBeat(sig) * 2;          // sixteenths per beat
+  const barLen = beatsPerBar(sig) * per;      // sixteenths per bar: 16, 12 or 12
+  const mid = sig === '4/4' ? 8 : sig === '6/8' ? 6 : null;
 
+  const rawOn = notes.map((n) => beatAt(n.start) * per);
+  const quick = rawOn.map((r, i) => (i > 0 && r - rawOn[i - 1] < 2 * QUICK) || (i < rawOn.length - 1 && rawOn[i + 1] - r < 2 * QUICK));
+  const unit = (i) => (quick[i] ? 1 : 2);
   const on = [];
-  notes.forEach((n, i) => {
-    let e = Math.round(beatAt(n.start) * per) + 0; // + 0: never -0
+  rawOn.forEach((r, i) => {
+    let e = Math.round(r / unit(i)) * unit(i) + 0; // + 0: never -0
     if (i && e <= on[i - 1]) e = on[i - 1] + 1;
     on.push(e);
   });
   const off = notes.map((n, i) => {
     const raw = beatAt(n.end) * per;
-    let e = Math.max(Math.round(raw), on[i] + 1);
+    let e = Math.max(Math.round(raw / unit(i)) * unit(i), on[i] + 1);
     const next = on[i + 1];
     if (next != null) {
-      if (next - raw < 1) e = next; // legato
+      if (next - raw < 2) e = next; // legato
       e = Math.min(e, next);
     }
     return e;
@@ -306,7 +328,7 @@ export function quantize(notes, { sig = '4/4', beatAt }) {
         continue;
       }
       if (mid != null && pos < mid && stop > barStart + mid) {
-        const fills = !rest && pos === 0 && (stop - x === barLen || (sig === '4/4' && stop - x === 6));
+        const fills = !rest && pos === 0 && (stop - x === barLen || (sig === '4/4' && stop - x === 12));
         if (!fills) stop = barStart + mid;
       }
       const len = LENGTHS[sig].find((l) => l <= stop - x && sitsWell(sig, pos, l));

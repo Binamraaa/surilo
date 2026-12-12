@@ -65,13 +65,13 @@ test('MIDI on the grid: tempo, time signature, bar 1 beat 1 at tick 0, lengths i
   const ons = melody.filter((e) => e.type === 'on');
   const offs = melody.filter((e) => e.type === 'off');
   assert.equal(ons[0].tick, 0);
-  assert.deepEqual(ons.map((e) => e.tick), rhythm.notes.map((n) => n.e * 240));
-  assert.deepEqual(offs.map((e) => e.tick), rhythm.notes.map((n) => (n.e + n.len) * 240));
+  assert.deepEqual(ons.map((e) => e.tick), rhythm.notes.map((n) => n.e * 120));
+  assert.deepEqual(offs.map((e) => e.tick), rhythm.notes.map((n) => (n.e + n.len) * 120));
   // The dotted quarter, eighth and half at the end of Ode to Joy: 720, 240 and 960 ticks.
-  assert.deepEqual(rhythm.notes.slice(-3).map((n) => n.len * 240), [720, 240, 960]);
+  assert.deepEqual(rhythm.notes.slice(-3).map((n) => n.len * 120), [720, 240, 960]);
   // Every chord starts on a note of the grid, and the chords cover the tune to its last tick.
   const chordOns = [...new Set(chords.filter((e) => e.type === 'on').map((e) => e.tick))];
-  assert.deepEqual(chordOns, prog.map((p) => rhythm.notes[p.firstIndex].e * 240));
+  assert.deepEqual(chordOns, prog.map((p) => rhythm.notes[p.firstIndex].e * 120));
   assert.equal(Math.max(...chords.map((e) => e.tick)), Math.max(...offs.map((e) => e.tick)));
 });
 
@@ -143,9 +143,10 @@ test('chords change on bars: per bar (Dreamy too), twice a bar (Jazzy)', () => {
   const { notes, rhythm } = onGrid(DEMO_MELODIES['Ode to Joy']);
   const slots = barSlots(rhythm);
   const at = (mood) => harmonise(notes, { home: C, slots, journey: mood })[0].map((e) => e.at);
-  assert.deepEqual(at('bright'), [0, 8, 16, 24]);
-  assert.deepEqual(at('jazzy'), [0, 4, 8, 12, 16, 20, 24, 28]);
-  assert.deepEqual(at('dreamy'), [0, 8, 16, 24]); // once every two bars until 2026-12-12: too few chords to sound Lydian
+  // `at` is in sixteenths: a 4/4 bar is 16.
+  assert.deepEqual(at('bright'), [0, 16, 32, 48]);
+  assert.deepEqual(at('jazzy'), [0, 8, 16, 24, 32, 40, 48, 56]);
+  assert.deepEqual(at('dreamy'), [0, 16, 32, 48]); // once every two bars until 2026-12-12: too few chords to sound Lydian
   // The notes that must fit are the ones on strong beats, so bar 1 (E E F G) is C, as usual.
   const [first] = harmonise(notes, { home: C, slots, journey: 'bright' })[0];
   assert.deepEqual(first.strong, [0]);

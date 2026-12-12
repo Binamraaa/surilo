@@ -8,7 +8,7 @@ import { synthHum, DEMO_MELODIES } from '../src/core/demo.js';
 import { analyseBuffer } from '../src/core/pitch.js';
 import { transcribe } from '../src/core/intent.js';
 
-const NAME = { whole: 'w', half: 'h', quarter: 'q', eighth: 'e' };
+const NAME = { whole: 'w', half: 'h', quarter: 'q', eighth: 'e', sixteenth: 's' };
 /** "q", "q.", "h", "e~" (tied to the next piece) … */
 const code = (p) => NAME[p.value.base] + (p.value.dots ? '.' : '') + (p.tie ? '~' : '');
 const pieces = (r) => r.notes.map((n) => n.pieces.map(code).join(''));
@@ -69,16 +69,16 @@ test('6/8: grouped in dotted quarters', () => {
   const r = quantize(sung(jig, { sig: '6/8', bpm: 90 }), steadyTempo({ bpm: 90, sig: '6/8' }));
   // The 4-eighth D crosses the middle of its bar, so it's a dotted quarter tied to an eighth.
   assert.deepEqual(pieces(r), ['e', 'e', 'e', 'q', 'e', 'q.', 'e', 'q', 'q.~e', 'q']);
-  assert.equal(r.barLen, 6);
+  assert.equal(r.barLen, 12); // in sixteenths
 });
 
-test('two notes on the same eighth: the later one moves on; a short gap closes up', () => {
+test('two notes on the same sixteenth: the later one moves on; a short gap closes up', () => {
   const r = quantize([
-    { start: 0, end: 0.28 },      // eighth notes at 100 BPM are 0.3 s
-    { start: 0.05, end: 0.55 },   // starts on the same eighth as the first
+    { start: 0, end: 0.28 },      // eighth notes at 100 BPM are 0.3 s, sixteenths 0.15 s
+    { start: 0.05, end: 0.55 },   // starts on the same sixteenth as the first
     { start: 0.62, end: 1.2 },    // a 70 ms gap after the second: legato
   ], steadyTempo({ bpm: 100 }));
-  assert.deepEqual(r.notes.map((n) => [n.e, n.len]), [[0, 1], [1, 1], [2, 2]]);
+  assert.deepEqual(r.notes.map((n) => [n.e, n.len]), [[0, 1], [1, 3], [4, 4]]);
 });
 
 test('end to end: a late, drifting singer comes out in clean note values', () => {
@@ -92,4 +92,42 @@ test('end to end: a late, drifting singer comes out in clean note values', () =>
   // and its last half note lands exactly on bar 9.
   assert.deepEqual(pieces(r), [...ode, 'h', ...ode]);
   assert.deepEqual(r.notes.map((n) => n.beat), h.truth.map((n) => n.beat));
+});
+
+test('a quick run is written as sixteenths, and the notes after it stay on their beats', () => {
+  // Before 2026-12-12 the grid stopped at eighths: each note of a fast run took a whole
+  // eighth, pushing every later note late and cutting the last one short.
+  const tune = [[60, 1], [62, 0.25], [64, 0.25], [65, 0.25], [67, 0.25], [69, 0.5], [67, 0.5], [65, 1], [64, 2], [62, 2]];
+  const r = quantize(sung(tune, { gap: 0.03 }), steadyTempo({ bpm: 100 }));
+  assert.deepEqual(pieces(r), ['q', 's', 's', 's', 's', 'e', 'e', 'q', 'h', 'h']);
+  assert.deepEqual(r.notes.map((n) => n.beat), [0, 1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 6]);
+});
+
+test('a dotted rhythm: dotted eighth and sixteenth', () => {
+  const tune = [[60, 0.75], [62, 0.25], [64, 0.75], [65, 0.25], [67, 2]];
+  const r = quantize(sung(tune, { bpm: 90, gap: 0.03 }), steadyTempo({ bpm: 90 }));
+  assert.deepEqual(pieces(r), ['e.', 's', 'e.', 's', 'h']);
+});
+
+test('end to end: fast runs and dotted rhythms come out in sixteenths, at any tempo', () => {
+  const tunes = [
+    [[64, 1], [62, 0.5], [60, 0.5], [62, 0.25], [64, 0.25], [65, 0.25], [67, 0.25], [69, 1], [67, 1], [65, 0.5], [64, 0.5], [62, 0.25], [60, 0.25], [62, 0.5], [64, 2]],
+    [[60, 0.75], [62, 0.25], [64, 0.75], [65, 0.25], [67, 1], [67, 1], [69, 0.75], [67, 0.25], [65, 0.5], [64, 0.5], [62, 2]],
+  ];
+  for (const melody of tunes) for (const bpm of [80, 104]) for (const [lateMs, jitterMs] of [[0, 0], [40, 15]]) {
+    const h = synthHum(melody, { bpm, lateMs, jitterMs, gap: 0.03, seed: 2 });
+    const { notes } = transcribe(analyseBuffer(h.samples, h.sampleRate));
+    const map = trackTempo(notes.map((n) => n.start - h.grid.origin), { bpm });
+    const r = quantize(notes, { sig: '4/4', beatAt: (t) => map.beatAt(t - h.grid.origin) });
+    const label = `${bpm} BPM, ${lateMs} ms late`;
+    assert.deepEqual(r.notes.map((n) => n.beat), h.truth.map((n) => n.beat), label);
+    assert.deepEqual(r.notes.map((n) => n.beats), melody.map(([, b]) => b), label);
+  }
+});
+
+test('6/8: a quick pair inside a dotted-quarter group', () => {
+  // In 6/8 a beat is an eighth; [67, 0.5] is a sixteenth.
+  const jig = [[67, 1], [69, 0.5], [71, 0.5], [72, 1], [74, 3]];
+  const r = quantize(sung(jig, { sig: '6/8', bpm: 80, gap: 0.03 }), steadyTempo({ bpm: 80, sig: '6/8' }));
+  assert.deepEqual(pieces(r), ['e', 's', 's', 'e', 'q.']);
 });
