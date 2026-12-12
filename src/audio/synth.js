@@ -58,7 +58,8 @@ function voice(c, out, midi, when, dur, { timbre = 'guitar', gain = 0.35, sustai
       const o = c.createOscillator(); o.type = type; o.frequency.value = hz * mult;
       const og = c.createGain(); og.gain.value = amp; o.connect(og); og.connect(lp); oscs.push(o);
     }
-    lp.frequency.setValueAtTime(Math.min(8000, hz * 10), when);
+    // Opens less far than it used to (8 kHz, 10× the note), which made strums sound harsh next to the piano.
+    lp.frequency.setValueAtTime(Math.min(5000, hz * 6), when);
     lp.frequency.exponentialRampToValueAtTime(Math.max(300, hz * 2), when + Math.min(1.2, dur + 0.3));
     g.gain.setValueAtTime(0.0001, when);
     g.gain.exponentialRampToValueAtTime(gain, when + 0.005);
@@ -130,6 +131,10 @@ const FEELS = {
     six: [[0, 'B', 6, 1], [0, 'T', 2, 0.9], [1, 0, 2, 0.6], [2, 1, 2, 0.65], [3, 'T', 2, 0.9], [4, 0, 2, 0.6], [5, 1, 1.5, 0.65]] },
 };
 const HELD = { timbre: 'piano', gain: 0.16, roll: 0.02, bar: null };
+// One plain way of playing chords, the same for every mood: the full chord on one instrument,
+// struck on beat 1 of each bar and held. Moods then differ only in which chords they choose,
+// so a listener hears the harmony, not a genre's strumming or a pad's swell.
+const PLAIN = { timbre: 'piano', gain: 0.17, roll: 0.02, bar: [[0, 'F', 4, 1]], six: [[0, 'F', 6, 1]] };
 export const FEEL_NAMES = Object.keys(FEELS);
 
 /**
@@ -137,10 +142,13 @@ export const FEEL_NAMES = Object.keys(FEELS);
  * @param {string|null} feel  a key of FEELS (a mood's `play`), or null for a plain held chord
  * @param {number[]} voices  the chord as MIDI notes, bass first (voiceChord)
  * @param {{pulse:number, bar:number, six:boolean}|null} beat  seconds per beat and beats per bar; null = no beat
+ * @param {{timbre?:'guitar'|'piano'}} [o]  timbre: ignore the feel and play the chord plainly (PLAIN) on this
+ *   instrument, the same way for every mood
  * @returns {Array<{t:number, midi:number, dur:number, gain:number, timbre:string, sustain:boolean}>}
  */
-export function chordSounds(feel, voices, span, beat = null) {
-  const F = FEELS[feel] || HELD;
+export function chordSounds(feel, voices, span, beat = null, { timbre = null } = {}) {
+  // One sound for every mood: same instrument, same level, same pattern; only the chords change.
+  const F = timbre ? { ...PLAIN, timbre } : FEELS[feel] || HELD;
   const [bass, ...upper] = voices;
   const top = upper[upper.length - 1];
   const low = F.low && bass - 12 >= 28 ? [bass - 12] : [];
@@ -198,8 +206,8 @@ export function playNotes(notes, { timbre = 'guitar', progression = null, beat =
   if (progression) {
     progression.forEach((p, i) => {
       const end = progression[i + 1] ? progression[i + 1].start : p.end;
-      // Played the way its mood plays chords (strummed, broken up, held, comped…).
-      for (const s of chordSounds(p.play, voiceChord(p.chord), Math.max(0.3, end - p.start), beat)) {
+      // Every mood is played the same way, on the melody's instrument: only the chords differ.
+      for (const s of chordSounds(p.play, voiceChord(p.chord), Math.max(0.3, end - p.start), beat, { timbre })) {
         nodes.push(...voice(c, out, s.midi, t0 + p.start - offset + s.t, s.dur, { timbre: s.timbre, gain: s.gain, sustain: s.sustain }));
       }
     });

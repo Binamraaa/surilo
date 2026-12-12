@@ -1519,7 +1519,7 @@ function init() {
     document.querySelectorAll('.chip').forEach((c) => c.classList.toggle('active', c === chip));
     state.chordTones = chord.tones;
     if (kind === 'prog') $('chord-why').textContent = state.progression[i].why;
-    playOnce(voiceChord(chord), 'piano');
+    playOnce(voiceChord(chord), state.instrument);
     if (state.instrument === 'piano') renderInstrument();
   };
   $('progression').addEventListener('click', onChord);

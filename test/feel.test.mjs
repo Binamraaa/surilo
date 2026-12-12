@@ -103,3 +103,14 @@ test('Jazzy, Bluesy and Floating reach beyond plain 7ths', () => {
   assert.ok([...types('floating')].some((t) => ['maj7', 'madd9', 'maj7s11'].includes(t)), [...types('floating')].join(' '));
   assert.ok(types('floating').size >= 5);
 });
+
+test('played plainly, every mood sounds alike: one instrument, one level, one pattern', () => {
+  const voices = voiceChord(chordFor(C, 'I'));
+  for (const timbre of ['guitar', 'piano']) {
+    for (const beat of BEATS) {
+      const sounds = MOODS.map((mood) => JSON.stringify(chordSounds(mood.play, voices, 4.8, beat, { timbre })));
+      assert.equal(new Set(sounds).size, 1, `${timbre} ${JSON.stringify(beat)}`);
+      assert.ok(JSON.parse(sounds[0]).every((s) => s.timbre === timbre && s.midi >= voices[0]));
+    }
+  }
+});
