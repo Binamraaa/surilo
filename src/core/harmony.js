@@ -16,7 +16,7 @@ import { moodById, recipeFor } from './moods.js';
 export const CHORD_TYPES = {
   maj: { suffix: '', tones: [0, 4, 7], tensions: [2, 9], colour: [11], avoid: [1, 5] },
   min: { suffix: 'm', tones: [0, 3, 7], tensions: [2, 5, 10], colour: [9], avoid: [1, 4] },
-  dim: { suffix: 'dim', tones: [0, 3, 6], tensions: [], colour: [], avoid: [] },
+  dim: { suffix: 'dim', tones: [0, 3, 6], tensions: [], colour: [], avoid: [4, 7] },
   sus2: { suffix: 'sus2', tones: [0, 2, 7], tensions: [5, 9], colour: [10, 11], avoid: [3, 4] },
   sus4: { suffix: 'sus4', tones: [0, 5, 7], tensions: [2, 10], colour: [9], avoid: [3, 4] },
   7: { suffix: '7', tones: [0, 4, 7, 10], tensions: [2, 9], colour: [], avoid: [5, 11] },
@@ -36,8 +36,8 @@ export const CHORD_TYPES = {
   m9: { suffix: 'm9', tones: [0, 2, 3, 7, 10], tensions: [5], colour: [9], avoid: [1, 4] },
   m6: { suffix: 'm6', tones: [0, 3, 7, 9], tensions: [2, 5], colour: [], avoid: [1, 4] },
   madd9: { suffix: 'm(add9)', tones: [0, 2, 3, 7], tensions: [5, 10], colour: [], avoid: [1, 4] },
-  m7b5: { suffix: 'm7♭5', tones: [0, 3, 6, 10], tensions: [5], colour: [8], avoid: [] },
-  dim7: { suffix: '°7', tones: [0, 3, 6, 9], tensions: [], colour: [], avoid: [] },
+  m7b5: { suffix: 'm7♭5', tones: [0, 3, 6, 10], tensions: [5], colour: [8], avoid: [1, 4, 7] },
+  dim7: { suffix: '°7', tones: [0, 3, 6, 9], tensions: [2, 5, 8, 11], colour: [], avoid: [1, 4, 7, 10] },
   // A power chord has no 3rd, so either 3rd can be sung over it.
   5: { suffix: '5', tones: [0, 7], tensions: [2, 3, 4, 10], colour: [5, 9], avoid: [1, 6] },
 };
@@ -159,6 +159,8 @@ const median = (xs) => {
  * Marks the notes that must fit the chord: the first of each slot (or half slot),
  * the longest, any long note and the melody's last note.
  */
+const HELD_SECONDS = 0.6;
+
 function buildSpans(notes, slots, moods) {
   const spans = [];
   // Bar slots know which notes fall on strong beats (`accents`), and where they start (`e0`, in eighths).
@@ -184,7 +186,9 @@ function buildSpans(notes, slots, moods) {
       spans.push({ slots: [i], indices: idx, heads: [slot.first], phraseEnd: slot.phraseEnd, mood, rate2: mood.rate === 2, e0: slot.e0, accents: onBeats(slot, idx) });
     }
   });
-  const long = 1.75 * median(notes.map(dur));
+  // A note is held when it's long for this tune, or simply long: one sung for 0.6 s or more sits
+  // over the chord long enough that a clash is heard, even in a tune made of long notes.
+  const long = Math.min(1.75 * median(notes.map(dur)), HELD_SECONDS);
   const last = notes.length - 1;
   for (const sp of spans) {
     sp.main = sp.indices.reduce((a, b) => (dur(notes[b]) > dur(notes[a]) ? b : a));
@@ -272,12 +276,17 @@ function endingScore(chord, sp, fromEnd, home) {
 }
 
 /** Every chord a span could take, each with its own score (fit, preference, ending). */
+const SIGNATURE_BONUS = 0.2;
+
 function candidates(notes, sp, fromEnd, home) {
   const palette = paletteFor(sp.mood, home);
   const pcs = sp.strong.map((k) => pcOf(notes[k].midi));
   const out = [];
+  // A mood's signature chords (the Lydian II, the Dorian IV…) are what make it sound like itself,
+  // so when one fits the strong notes it is preferred over the mood's everyday chords.
+  const sig = new Set(recipeFor(sp.mood, home).signature || []);
   palette.forEach((chord, i) => {
-    if (pcs.every((pc) => supports(chord, pc, sp.mood))) out.push({ chord, borrowed: false, pref: 0.25 * (1 - i / palette.length) });
+    if (pcs.every((pc) => supports(chord, pc, sp.mood))) out.push({ chord, borrowed: false, pref: 0.25 * (1 - i / palette.length) + (sig.has(chord.numeral) ? SIGNATURE_BONUS : 0) });
   });
   // Borrowed: chords from outside the mood that contain the main note, in case nothing
   // in the mood fits (the key's own chords first). One that still rubs against another

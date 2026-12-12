@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { harmonise, parseNumeral, chordFor, noteRole, supports, paletteFor, CHORD_TYPES } from '../src/core/harmony.js';
 import { MOODS, moodById, recipeFor, JOURNEYS, journeyById, journeyFor } from '../src/core/moods.js';
-import { phraseSlots, voiceChord } from '../src/core/theory.js';
+import { phraseSlots, voiceChord, guessKey } from '../src/core/theory.js';
 import { toMidiFile } from '../src/core/midi.js';
 import { DEMO_MELODIES } from '../src/core/demo.js';
 
@@ -170,10 +170,10 @@ test('"Try another version" gives progressions that differ by at least two chord
   }
 });
 
-test('chord changes follow the mood: Dreamy every two slots, Jazzy twice per slot', () => {
+test('chord changes follow the mood: once per slot (Dreamy too), Jazzy twice per slot', () => {
   const notes = mel('Ode to Joy'); // 4 slots of 4, 4, 4 and 3 notes
   assert.equal(best(notes, 'bright').length, 4);
-  assert.equal(best(notes, 'dreamy').length, 2);
+  assert.equal(best(notes, 'dreamy').length, 4);
   assert.equal(best(notes, 'jazzy').length, 8);
 });
 
@@ -334,4 +334,58 @@ test('a V7 into a new mood is only a turnaround when no pivot fits', () => {
   const [prog] = harmonise(notes, { journey: ['bright', 'bright', 'dark', 'dark'] });
   // Am fits where Dark begins and is in both moods, so G7 → C (borrowed) mustn't win.
   assert.ok(prog.every((e) => !e.borrowed), prog.map((e) => e.chord.name).join(' '));
+});
+
+// ---------- Correctness: the chords fit what was hummed ----------
+// Random tunes in every key, major and minor, with notes of mixed length. A note held for
+// 0.6 s or more sits over its chord long enough to be heard against it, so it must be one the
+// chord supports, unless no chord in or out of the mood can hold every strong note of that stretch.
+function randomTunes(count, seed = 11) {
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const scales = [[0, 2, 4, 5, 7, 9, 11], [0, 2, 3, 5, 7, 8, 10]];
+  return Array.from({ length: count }, () => {
+    const tonic = Math.floor(rnd() * 12), sc = scales[rnd() < 0.5 ? 1 : 0];
+    let d = 0, t = 0;
+    return Array.from({ length: 16 }, (_, i) => {
+      d = Math.max(-3, Math.min(9, d + Math.round((rnd() - 0.5) * 4)));
+      const deg = i === 0 || i === 15 ? 0 : ((d % 7) + 7) % 7;
+      const oct = i === 0 || i === 15 ? 0 : Math.floor(d / 7);
+      const len = i === 15 ? 2 : [0.5, 0.5, 0.5, 1, 1, 1.5][Math.floor(rnd() * 6)];
+      const n = { midi: 60 + tonic + 12 * oct + sc[deg], start: t, end: t + len - 0.05 };
+      t += len;
+      return n;
+    });
+  });
+}
+
+test('held notes fit their chord in every mood', () => {
+  let held = 0, bad = 0;
+  for (const notes of randomTunes(40)) {
+    for (const mood of MOODS) {
+      const prog = harmonise(notes, { journey: mood.id, variations: 1 })[0];
+      prog.forEach((c, i) => {
+        const end = prog[i + 1] ? prog[i + 1].firstIndex : notes.length;
+        for (let k = c.firstIndex; k < end; k++) {
+          if (notes[k].end - notes[k].start < 0.6) continue;
+          held++;
+          if (!supports(c.chord, ((notes[k].midi % 12) + 12) % 12, mood)) bad++;
+        }
+      });
+    }
+  }
+  assert.ok(bad / held < 0.03, `${bad} of ${held} held notes clash with their chord`);
+});
+
+test('each mood plays the chords that make it sound like itself, where the tune allows', () => {
+  const tunes = randomTunes(40, 5);
+  for (const id of ['dreamy', 'epic']) {
+    const mood = moodById(id);
+    let hits = 0;
+    for (const notes of tunes) {
+      const home = guessKey(notes)[0];
+      const sig = new Set(recipeFor(mood, home).signature);
+      if (harmonise(notes, { home, journey: id, variations: 1 })[0].some((c) => sig.has(c.chord.numeral))) hits++;
+    }
+    assert.ok(hits / tunes.length >= 0.6, `${id}: signature chord in ${hits} of ${tunes.length} tunes`);
+  }
 });

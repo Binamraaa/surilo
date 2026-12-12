@@ -19,6 +19,8 @@
 //            numeral without its suffix, so V7>Imaj7 counts as V>I
 //   cadence: the chords it likes to end on, last one last ('IV|vi' = either)
 //   avoidEnd: endings it must not use (['I'] = not on I, ['V', 'I'] = no V→I)
+//   signature: the chords that make the mood sound like itself (numerals as in the palette): preferred
+//            whenever they fit the melody's strong notes
 // Mood fields:
 //   rate:    how often the chords change: 1 = once per slot, 2 = every two slots, 0.5 = twice per slot
 //   colour:  allows the richer tensions (the major 7th over a major chord…)
@@ -82,11 +84,13 @@ export const MOODS = [
       palette: ['ii', 'V', 'I', 'iii', 'vi', 'IV', 'ii7', 'V7', 'ii9', 'V7sus4'],
       moves: { 'ii>V': 0.45, 'V>ii': 0.45, 'I>ii': 0.3, 'ii>I': 0.25, 'iii>ii': 0.2, 'V>I': 0.1 },
       cadence: ['V', 'ii'],
+      signature: ['V', 'V7', 'V7sus4'],
     },
     minor: {
       palette: ['i', 'IV', '♭VII', 'ii', '♭III', 'v', 'i7', 'IV7', 'i9', '♭VIIadd9'],
       moves: { 'i>IV': 0.45, 'IV>i': 0.45, '♭VII>i': 0.3, 'i>♭VII': 0.25, 'IV>♭VII': 0.2, 'ii>i': 0.2 },
       cadence: ['IV', 'i'],
+      signature: ['IV', 'IV7'],
     },
   },
   {
@@ -114,16 +118,18 @@ export const MOODS = [
   },
   {
     id: 'dreamy', name: 'Dreamy', theory: 'Lydian', feel: 'Floating and bright. Film scores.',
-    rate: 2, colour: true, play: 'shimmer', wander: 0.3, extra: { maj: [6], add9: [6] }, // the raised 4th
+    rate: 1, colour: true, play: 'shimmer', wander: 0.3, extra: { maj: [6], add9: [6] }, // the raised 4th
     major: {
       palette: ['Imaj7', 'II', 'Imaj9', 'vi9', 'IVmaj7♯11', 'iii7', 'II/1', 'Iadd9', '♭VIImaj7', 'V', 'vi'],
       moves: { 'I>II': 0.5, 'II>I': 0.4, 'vi>II': 0.25, 'I>vi': 0.25, 'iii>II': 0.2, 'II>iii': 0.2, 'I>♭VII': 0.25, '♭VII>I': 0.2, 'vi>IV': 0.2, 'IV>I': 0.15, 'V>I': 0.1 },
       cadence: ['I|II', 'I'],
+      signature: ['II', 'II/1', 'IVmaj7♯11'],
     },
     minor: {
       palette: ['♭VImaj7', '♭VII', 'i9', '♭IIImaj9', 'iv9', '♭VImaj7♯11', '♭VII/1', 'i7', '♭IIIadd9', '♭VIadd9'],
       moves: { '♭VI>♭VII': 0.45, '♭VII>♭VI': 0.35, 'i>♭VI': 0.3, '♭VII>i': 0.25, 'iv>♭VI': 0.2, '♭III>♭VI': 0.25, 'i>♭III': 0.2 },
       cadence: ['♭VI'],
+      signature: ['♭VII', '♭VII/1', '♭VImaj7♯11'],
     },
   },
   {
@@ -134,11 +140,13 @@ export const MOODS = [
       palette: ['vi', '♭VII', 'III', 'IV', 'ii', '♭VII/6', 'iii', 'vi5', 'III7', 'IV5'],
       moves: { 'III>vi': 0.5, 'vi>♭VII': 0.45, 'IV>III': 0.45, '♭VII>vi': 0.4, 'ii>III': 0.25, 'vi>IV': 0.25 },
       cadence: ['III', 'vi'],
+      signature: ['♭VII', '♭VII/6', 'III', 'III7'],
     },
     minor: {
       palette: ['i', '♭II', 'V', '♭VI', 'iv', '♭II/1', '♭VII', 'i5', 'V7♭9', '♭VI5', 'iv6'],
       moves: { 'V>i': 0.5, 'i>♭II': 0.45, '♭VI>V': 0.45, '♭II>i': 0.4, 'iv>V': 0.25, 'i>♭VI': 0.25, '♭VII>i': 0.15, '♭VI>♭VII': 0.25 },
       cadence: ['V', 'i'],
+      signature: ['♭II', '♭II/1', 'V', 'V7♭9'],
     },
   },
   {

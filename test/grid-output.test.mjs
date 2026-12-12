@@ -139,13 +139,13 @@ test('bar slots: one per bar, strong beats marked, the half bar found', () => {
   assert.deepEqual(slots.map((s) => s.phraseEnd), [false, false, false, true]);
 });
 
-test('chords change on bars: per bar, twice a bar (Jazzy), every two bars (Dreamy)', () => {
+test('chords change on bars: per bar (Dreamy too), twice a bar (Jazzy)', () => {
   const { notes, rhythm } = onGrid(DEMO_MELODIES['Ode to Joy']);
   const slots = barSlots(rhythm);
   const at = (mood) => harmonise(notes, { home: C, slots, journey: mood })[0].map((e) => e.at);
   assert.deepEqual(at('bright'), [0, 8, 16, 24]);
   assert.deepEqual(at('jazzy'), [0, 4, 8, 12, 16, 20, 24, 28]);
-  assert.deepEqual(at('dreamy'), [0, 16]);
+  assert.deepEqual(at('dreamy'), [0, 8, 16, 24]); // once every two bars until 2026-12-12: too few chords to sound Lydian
   // The notes that must fit are the ones on strong beats, so bar 1 (E E F G) is C, as usual.
   const [first] = harmonise(notes, { home: C, slots, journey: 'bright' })[0];
   assert.deepEqual(first.strong, [0]);
