@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright (C) 2026 Binamra Bhusal */
-/* The Sounds section (src/ui/found-sounds.js). Kept in its own file so the rest of
+/* The Sounds section: the pocket machine (src/ui/found-sounds.js). Kept in its own file so the rest of
    the app's look is untouched. Colours come from the variables in styles.css. */
 
 /* The hum's playback bar would play over the sounds: this section has its own buttons. */
@@ -63,4 +63,65 @@ body[data-view="sounds"] .player { display: none; }
 @media (max-width: 720px) {
   .fs-catch > * { flex: 1 1 140px; justify-content: center; }
   .fs-pad { min-height: 64px; }
+}
+
+/* ---------- The pocket machine ---------- */
+.pm-transport { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.pm-rec { display: inline-flex; align-items: center; gap: 8px; }
+.pm-rec .dot { width: 10px; height: 10px; border-radius: 50%; border: 2px solid var(--rec); }
+.pm-rec.on { border-color: var(--rec); color: var(--rec); }
+.pm-rec.on .dot { background: var(--rec); }
+.pm-tempo { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; }
+.pm-tempo b { font: 700 18px/1 var(--font-mono); }
+.pm-tempo button { min-width: 40px; padding: 6px 0; }
+
+.pm-rows { display: flex; flex-wrap: wrap; gap: 6px; }
+.pm-row { border-radius: 999px; padding: 6px 12px; min-height: 36px; font-size: 14px; }
+.pm-row.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.pm-row.empty:not(.on) { border-style: dashed; color: var(--ink-soft); }
+.pm-row.muted { text-decoration: line-through; opacity: .65; }
+
+.pm-steps { display: grid; grid-template-columns: repeat(8, 1fr); gap: 6px; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.pm-step {
+  min-height: 52px; padding: 4px 2px; border-radius: 10px; border: 1px solid var(--rule); background: var(--paper);
+  display: grid; place-items: center; align-content: center; gap: 2px; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.pm-step span { font: 10px/1 var(--font-mono); color: var(--ink-soft); }
+.pm-step b { font: 700 13px/1 var(--font-display); }
+.pm-step.beat { border-color: var(--ink-soft); }
+.pm-step.on { background: var(--accent); border-color: var(--accent); }
+.pm-step.on b, .pm-step.on span { color: var(--accent-ink); }
+.pm-step.now { outline: 3px solid var(--warm); outline-offset: -3px; }
+.pm-row-acts .hint { font-size: 13px; }
+
+.pm-grid { display: grid; gap: 3px; }
+.pm-grid-row { display: grid; grid-template-columns: 64px repeat(16, 1fr); gap: 2px; align-items: center; cursor: pointer; }
+.pm-grid-name { font-size: 11px; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-grid-row.on .pm-grid-name { color: var(--accent); font-weight: 700; }
+.pm-grid-row.muted { opacity: .5; }
+.pm-cell { height: 16px; min-height: 0; padding: 0; border-radius: 3px; border: 0; background: var(--rule); }
+.pm-cell.beat { background: var(--ink-soft); opacity: .35; }
+.pm-cell.on { background: var(--accent); opacity: 1; }
+.pm-cell.now { box-shadow: inset 0 0 0 2px var(--warm); }
+
+.pm-drum-pads { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; touch-action: manipulation; user-select: none; -webkit-user-select: none; }
+.pm-drum { background: var(--warm-wash); }
+.pm-drum b { color: var(--warm); font-size: 16px; }
+.pm-drum.hit { background: var(--warm); }
+#pm-sound-pads-wrap { display: grid; gap: 10px; }
+#pm-sound-pads-wrap[hidden], #fs-loaded[hidden] { display: none; }
+#fs-loaded { display: grid; gap: 12px; }
+.fs-sub { margin: 6px 0 0; font: 700 15px/1.2 var(--font-display); }
+.fs-hum summary { cursor: pointer; font-weight: 700; padding: 6px 0; }
+.fs-hum[open] { display: grid; gap: 8px; }
+@media (hover: none) { .fs-pad span { display: none; } .pm-drum span { display: none; } }
+
+@media (min-width: 721px) {
+  .pm-steps { grid-template-columns: repeat(16, 1fr); }
+  .pm-grid-row { grid-template-columns: 80px repeat(16, 1fr); }
+  .pm-cell { height: 20px; }
+}
+@media (max-width: 720px) {
+  .pm-step { min-height: 48px; }
+  .pm-transport .primary { flex: 1 1 100%; }
 }

@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Binamra Bhusal
+// Plays the pocket machine's loop. A small look-ahead scheduler: every 25 ms it books
+// the steps due in the next 120 ms on the audio clock, so timing stays tight even when
+// the page is busy. Tempo, swing, mutes and hits are read live, so changes are heard
+// on the next step. Shares the app's AudioContext but has its own output and stop.
+
+import { stepSeconds, SWING, STEPS, isDrum } from '../core/machine.js';
+
+const AHEAD = 0.12, TICK = 25;
+
+/**
+ * @param {() => AudioContext} getCtx
+ * @param {object} o
+ * @param {() => object} o.getMachine                      the machine (core/machine.js)
+ * @param {(ti:number) => ({samples, sampleRate, home}|null)} o.sourceFor  what each track plays
+ * @param {(step:number|null) => void} o.onStep            the step being heard now (null when stopped)
+ */
+export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = () => {} }) {
+  let out = null, timer = 0, raf = 0, playing = false;
+  let nextStep = 0, nextTime = 0;
+  const booked = [];                    // {step, time}, for the playhead and for live taps
+  const voices = new Set();
+  const buffers = new WeakMap();        // samples → AudioBuffer
+
+  const output = (c) => {
+    if (out?.context === c) return out;
+    const comp = c.createDynamicsCompressor();
+    comp.threshold.value = -12; comp.ratio.value = 4; comp.attack.value = 0.002; comp.release.value = 0.15;
+    const g = c.createGain(); g.gain.value = 0.9;
+    comp.connect(g); g.connect(c.destination);
+    out = comp;
+    return out;
+  };
+
+  function bufferFor(c, src) {
+    let b = buffers.get(src.samples);
+    if (!b || b.sampleRate !== src.sampleRate) {
+      b = c.createBuffer(1, src.samples.length, src.sampleRate);
+      b.copyToChannel(src.samples, 0);
+      buffers.set(src.samples, b);
+    }
+    return b;
+  }
+
+  /** One hit of track `ti` at `value`, at audio time `when`. */
+  function hit(ti, value, when) {
+    const m = getMachine(), t = m.tracks[ti], src = sourceFor(ti);
+    if (!t || !src?.samples?.length) return;
+    const c = getCtx();
+    const s = c.createBufferSource();
+    s.buffer = bufferFor(c, src);
+    s.playbackRate.value = isDrum(t) ? 1 : 2 ** ((value - src.home) / 12);
+    const g = c.createGain();
+    g.gain.value = t.gain;
+    s.connect(g); g.connect(output(c));
+    s.start(Math.max(when, c.currentTime));
+    voices.add(s);
+    s.onended = () => voices.delete(s);
+  }
+
+  function book() {
+    const c = getCtx(), m = getMachine();
+    while (nextTime < c.currentTime + AHEAD) {
+      const d = stepSeconds(m.bpm);
+      const at = nextTime + (m.swing && nextStep % 2 ? SWING * d : 0);
+      m.tracks.forEach((t, ti) => { const v = t.steps[nextStep]; if (v != null && !t.mute) hit(ti, v, at); });
+      booked.push({ step: nextStep, time: at });
+      if (booked.length > 8) booked.shift();
+      nextStep = (nextStep + 1) % STEPS;
+      nextTime += d;
+    }
+  }
+
+  function draw() {
+    const now = getCtx().currentTime;
+    let cur = null;
+    for (const b of booked) if (b.time <= now) cur = b.step;
+    onStep(cur);
+    raf = requestAnimationFrame(draw);
+  }
+
+  return {
+    get playing() { return playing; },
+    start() {
+      if (playing) return;
+      const c = getCtx();
+      if (c.state === 'suspended') c.resume();
+      playing = true;
+      nextStep = 0; nextTime = c.currentTime + 0.06; booked.length = 0;
+      book();
+      timer = setInterval(book, TICK);
+      raf = requestAnimationFrame(draw);
+    },
+    stop() {
+      if (!playing) return;
+      playing = false;
+      clearInterval(timer); cancelAnimationFrame(raf);
+      const now = getCtx().currentTime;
+      // Hits already sounding ring out; hits booked for later are cancelled.
+      for (const v of voices) { try { v.stop(now + 0.05); } catch { /* already done */ } }
+      booked.length = 0;
+      onStep(null);
+    },
+    /** Play a hit now, as from a pad. Returns the loop step it lands nearest, if playing. */
+    tap(ti, value) {
+      const c = getCtx();
+      if (c.state === 'suspended') c.resume();
+      const now = c.currentTime;
+      hit(ti, value, now + 0.005);
+      if (!playing || !booked.length) return null;
+      let best = null;
+      for (const b of booked) if (!best || Math.abs(b.time - now) < Math.abs(best.time - now)) best = b;
+      return best.step;
+    },
+  };
+}
