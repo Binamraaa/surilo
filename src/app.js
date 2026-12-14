@@ -27,6 +27,7 @@ import { humMeta, readHumMeta, defaultHumName, humFileName } from './core/saved-
 import { encodeWav, decodeWav } from './core/wav.js';
 import { addHum, updateHum, renameHum, getHum, deleteHum } from './ui/hum-store.js';
 import { createMyHums } from './ui/my-hums.js';
+import { createFoundSounds } from './ui/found-sounds.js';
 
 const $ = (id) => document.getElementById(id);
 const inArtifact = typeof window.claude === 'object' && window.claude !== null;
@@ -639,11 +640,12 @@ function initTheme() {
 
 // ---------- Sections (tabs) ----------
 
-const VIEWS = ['hum', 'notes', 'chords', 'play'];
+const VIEWS = ['hum', 'notes', 'chords', 'play', 'sounds'];
 let view = 'hum';
 let moodsStale = true; // the mood cards need working out again when Chords next opens
 
 function showView(name) {
+  if (view === 'sounds' && name !== 'sounds') found?.hide();
   view = name;
   document.body.dataset.view = name;
   document.querySelectorAll('#tabs [data-view]').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.view === name)));
@@ -653,6 +655,7 @@ function showView(name) {
   if (name === 'hum') renderTrace();
   if (name === 'notes') renderRoll();
   if (name === 'play') renderInstrument(); // the staff wraps to the width it has
+  if (name === 'sounds') found?.show();
   if (name === 'chords') {
     if (moodsStale) { renderMoods(); renderPlayer(); }
     $('moods').querySelector('.mood.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
@@ -1066,6 +1069,14 @@ async function saveTestHum() {
 // ---------- My hums (kept on this device) ----------
 
 let myHums = null;
+let found = null; // the Sounds section (ui/found-sounds.js): self-contained, it only reads the tune
+
+/** Your hum as the Sounds section plays it: the key, the notes as written, the chords. */
+function tuneForSounds() {
+  if (!state.notes.length) return { key: state.home || null, notes: [], progression: null };
+  const p = playable(state.progression);
+  return { key: state.home || null, notes: p.notes, progression: p.progression };
+}
 let saveTimer = 0;
 let savedJson = ''; // what's stored for the open hum, to skip saves that change nothing
 
@@ -1397,6 +1408,16 @@ function init() {
     onSaveFile: (id) => saveHumFile(id), files: !inArtifact,
   });
   myHums.refresh();
+  // The Sounds section can never stop the rest of the app from starting.
+  try {
+    found = createFoundSounds({
+      root: $('view-sounds'), getCtx, getTune: tuneForSounds, stopOthers: stopPlayback, say: setStatus,
+      share: (file) => (inArtifact ? Promise.resolve() : shareOrDownload(file)),
+    });
+  } catch (e) {
+    console.error(e);
+    $('tab-sounds').hidden = true;
+  }
   // A hum's last changes are saved when you leave the page, too.
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNow(); });
   recSetup = createRecordSetup({ metro, say: setStatus });
