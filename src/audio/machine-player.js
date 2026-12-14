@@ -5,7 +5,7 @@
 // the page is busy. Tempo, swing, mutes and hits are read live, so changes are heard
 // on the next step. Shares the app's AudioContext but has its own output and stop.
 
-import { stepSeconds, SWING, STEPS, isDrum } from '../core/machine.js';
+import { stepSeconds, SWING, loopSteps, isDrum } from '../core/machine.js';
 
 const AHEAD = 0.12, TICK = 25;
 
@@ -26,8 +26,9 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
   const output = (c) => {
     if (out?.context === c) return out;
     const comp = c.createDynamicsCompressor();
-    comp.threshold.value = -12; comp.ratio.value = 4; comp.attack.value = 0.002; comp.release.value = 0.15;
-    const g = c.createGain(); g.gain.value = 0.9;
+    // A limiter more than a compressor: everyday sounds jump in level, the loop shouldn't.
+    comp.threshold.value = -14; comp.knee.value = 6; comp.ratio.value = 12; comp.attack.value = 0.002; comp.release.value = 0.12;
+    const g = c.createGain(); g.gain.value = 0.8;
     comp.connect(g); g.connect(c.destination);
     out = comp;
     return out;
@@ -62,12 +63,13 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
   function book() {
     const c = getCtx(), m = getMachine();
     while (nextTime < c.currentTime + AHEAD) {
+      if (nextStep >= loopSteps(m)) nextStep = 0;   // the loop was made shorter while playing
       const d = stepSeconds(m.bpm);
       const at = nextTime + (m.swing && nextStep % 2 ? SWING * d : 0);
       m.tracks.forEach((t, ti) => { const v = t.steps[nextStep]; if (v != null && !t.mute) hit(ti, v, at); });
       booked.push({ step: nextStep, time: at });
       if (booked.length > 8) booked.shift();
-      nextStep = (nextStep + 1) % STEPS;
+      nextStep = (nextStep + 1) % loopSteps(m);
       nextTime += d;
     }
   }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Binamra Bhusal
-// The pocket machine: a 16-step loop of four drums and four sounds you caught.
+// The pocket machine: a loop of 1, 2 or 4 bars of 4/4 (sixteen steps a bar) for four
+// drums and four sounds you caught.
 // Pure logic, no DOM and no Web Audio: the loop's shape, its timing, a small drum
 // kit made from maths (no sample files), and a mixdown to plain samples so a loop
 // can be saved as a WAV that repeats without a gap.
@@ -10,7 +11,10 @@
 
 import { rng } from './found.js';
 
-export const STEPS = 16;                 // one bar of sixteenths
+export const BAR = 16;                   // one bar of 4/4, in sixteenths
+export const BARS = [1, 2, 4];           // loop lengths you can pick
+export const DEFAULT_BARS = 4;           // a 4-bar phrase, like most songs
+export const STEPS = BAR * 4;            // room for the longest loop
 export const SLOTS = 4;                  // sounds you can catch into the machine
 export const DRUMS = ['kick', 'snare', 'hat', 'clap'];
 export const DRUM_NAMES = { kick: 'Kick', snare: 'Snare', hat: 'Hat', clap: 'Clap' };
@@ -19,19 +23,26 @@ export const SWING = 0.33;               // how far the off-beat sixteenths lean
 
 export const clampBpm = (bpm) => Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(Number(bpm) || DEFAULT_BPM)));
 export const stepSeconds = (bpm) => 60 / clampBpm(bpm) / 4;
-export const loopSeconds = (bpm, steps = STEPS) => stepSeconds(bpm) * steps;
+export const loopSeconds = (bpm, steps = BAR) => stepSeconds(bpm) * steps;
+/** How many steps the loop plays: its bars × 16. */
+export const loopSteps = (m) => (BARS.includes(m.bars) ? m.bars : DEFAULT_BARS) * BAR;
 export const isDrum = (track) => track.kind === 'drum';
 
 const emptySteps = () => Array(STEPS).fill(null);
+/** Starting volumes, set so a beat sits under your sounds rather than over them. */
+export const DRUM_GAIN = { kick: 0.8, snare: 0.6, hat: 0.35, clap: 0.5 };
+export const SOUND_GAIN = 0.6;
+export const clampGain = (g) => Math.max(0, Math.min(1, Number.isFinite(Number(g)) ? Number(g) : SOUND_GAIN));
 
 /** A fresh, empty machine: four drum rows, then four sound rows. */
 export function newMachine() {
   return {
     bpm: DEFAULT_BPM,
     swing: false,
+    bars: DEFAULT_BARS,
     tracks: [
-      ...DRUMS.map((d) => ({ kind: 'drum', drum: d, name: DRUM_NAMES[d], steps: emptySteps(), mute: false, gain: d === 'hat' ? 0.55 : 0.85 })),
-      ...Array.from({ length: SLOTS }, (_, i) => ({ kind: 'sound', slot: i, name: `Sound ${i + 1}`, steps: emptySteps(), mute: false, gain: 0.8 })),
+      ...DRUMS.map((d) => ({ kind: 'drum', drum: d, name: DRUM_NAMES[d], steps: emptySteps(), mute: false, gain: DRUM_GAIN[d] })),
+      ...Array.from({ length: SLOTS }, (_, i) => ({ kind: 'sound', slot: i, name: `Sound ${i + 1}`, steps: emptySteps(), mute: false, gain: SOUND_GAIN })),
     ],
   };
 }
@@ -55,16 +66,36 @@ export function toggleStep(m, ti, step, value = 0) {
 }
 
 export function clearTrack(m, ti) { if (m.tracks[ti]) m.tracks[ti].steps = emptySteps(); return m; }
-export const hasHits = (m) => m.tracks.some((t) => t.steps.some((s) => s != null));
+
+/** Copy bar `from` (0-based) over every other bar of the loop, for one row or (ti = null) all. */
+export function copyBar(m, from, ti = null) {
+  const bars = loopSteps(m) / BAR;
+  for (const t of ti == null ? m.tracks : [m.tracks[ti]].filter(Boolean)) {
+    const src = t.steps.slice(from * BAR, from * BAR + BAR);
+    for (let b = 0; b < bars; b++) if (b !== from) for (let i = 0; i < BAR; i++) t.steps[b * BAR + i] = src[i];
+  }
+  return m;
+}
+
+/** Change the loop's length. Going longer repeats what's there, so the loop sounds the same. */
+export function setBars(m, bars) {
+  if (!BARS.includes(bars)) return m;
+  const was = loopSteps(m);
+  m.bars = bars;
+  const now = loopSteps(m);
+  if (now > was) for (const t of m.tracks) for (let i = was; i < now; i++) t.steps[i] = t.steps[i % was];
+  return m;
+}
+export const hasHits = (m) => m.tracks.some((t) => t.steps.slice(0, loopSteps(m)).some((s) => s != null));
 
 /** When each step starts, in seconds from the top of the loop. Swing leans the off-beats late. */
-export function stepTimes(bpm, swing = false, steps = STEPS) {
+export function stepTimes(bpm, swing = false, steps = BAR) {
   const d = stepSeconds(bpm);
   return Array.from({ length: steps }, (_, i) => i * d + (swing && i % 2 ? SWING * d : 0));
 }
 
 /** The step nearest to `elapsed` seconds into the loop (for writing a live tap into it). */
-export function nearestStep(elapsed, bpm, steps = STEPS) {
+export function nearestStep(elapsed, bpm, steps = BAR) {
   const n = Math.round(elapsed / stepSeconds(bpm));
   return ((n % steps) + steps) % steps;
 }
@@ -72,8 +103,8 @@ export function nearestStep(elapsed, bpm, steps = STEPS) {
 /** What to keep on the device: the loop itself, and which diary sound sits in each slot. */
 export function saveMachine(m, slots = []) {
   return JSON.stringify({
-    v: 1, bpm: m.bpm, swing: m.swing,
-    tracks: m.tracks.map((t) => ({ steps: t.steps, mute: t.mute })),
+    v: 2, bpm: m.bpm, swing: m.swing, bars: m.bars,
+    tracks: m.tracks.map((t) => ({ steps: t.steps, mute: t.mute, gain: t.gain })),
     slots: slots.map((s) => (s?.id ? { id: s.id, recipe: s.recipe || [] } : null)),
   });
 }
@@ -84,14 +115,18 @@ export function restoreMachine(text) {
   let slots = Array(SLOTS).fill(null);
   try {
     const s = JSON.parse(text || 'null');
-    if (!s || s.v !== 1) return { machine: m, slots };
+    if (!s || (s.v !== 1 && s.v !== 2)) return { machine: m, slots };
     m.bpm = clampBpm(s.bpm);
     m.swing = !!s.swing;
+    // Version 1 loops were one bar: they come back as one bar, then repeat to the default length.
+    m.bars = s.v === 1 ? 1 : BARS.includes(s.bars) ? s.bars : DEFAULT_BARS;
     (s.tracks || []).slice(0, m.tracks.length).forEach((t, i) => {
       const steps = Array.isArray(t?.steps) ? t.steps.slice(0, STEPS) : [];
       m.tracks[i].steps = emptySteps().map((_, k) => (Number.isFinite(steps[k]) ? (isDrum(m.tracks[i]) ? 0 : Math.round(steps[k])) : null));
       m.tracks[i].mute = !!t?.mute;
+      if (t && 'gain' in t) m.tracks[i].gain = clampGain(t.gain);
     });
+    if (s.v === 1) setBars(m, DEFAULT_BARS);
     slots = Array.from({ length: SLOTS }, (_, i) => {
       const x = s.slots?.[i];
       return x && typeof x.id === 'string' ? { id: x.id, recipe: Array.isArray(x.recipe) ? x.recipe : [] } : null;
@@ -175,15 +210,16 @@ export function drumKit(sampleRate) {
  * the start, so the file repeats seamlessly.
  */
 export function renderLoop(m, sources, { sampleRate = 48000, loops = 2 } = {}) {
-  const times = stepTimes(m.bpm, m.swing);
-  const loopLen = loopSeconds(m.bpm);
+  const steps = loopSteps(m);
+  const times = stepTimes(m.bpm, m.swing, steps);
+  const loopLen = loopSeconds(m.bpm, steps);
   const n = Math.round(loopLen * loops * sampleRate);
   const out = new Float32Array(n);
   m.tracks.forEach((t, ti) => {
     const src = sources[ti];
     if (t.mute || !src?.samples?.length) return;
     for (let loop = 0; loop < loops; loop++) {
-      t.steps.forEach((v, si) => {
+      t.steps.slice(0, steps).forEach((v, si) => {
         if (v == null) return;
         const start = Math.round((loop * loopLen + times[si]) * sampleRate);
         const rate = (src.sampleRate / sampleRate) * (isDrum(t) ? 1 : 2 ** ((v - src.home) / 12));
@@ -195,8 +231,7 @@ export function renderLoop(m, sources, { sampleRate = 48000, loops = 2 } = {}) {
       });
     }
   });
-  let top = 0;
-  for (const v of out) top = Math.max(top, Math.abs(v));
-  if (top > 0.95) for (let i = 0; i < n; i++) out[i] *= 0.95 / top;
+  // A soft limiter: quiet parts pass as they are, loud peaks are rounded off below 1.
+  for (let i = 0; i < n; i++) { const v = out[i], a = Math.abs(v); if (a > 0.6) out[i] = Math.sign(v) * (0.6 + 0.35 * Math.tanh((a - 0.6) / 0.35)); }
   return out;
 }

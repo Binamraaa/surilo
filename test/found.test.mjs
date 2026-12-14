@@ -77,7 +77,7 @@ test('found: every mutation works, and a recipe made again gives the same sound'
     assert.ok(y.length <= MAX_SECONDS * 2 * SR + 1, `${op} stays short`);
   }
   const r = randomRecipe(7);
-  assert.ok(r.length >= 2 && r.length <= 3);
+  assert.ok(r.length >= 1 && r.length <= 2);
   assert.deepEqual(randomRecipe(7), r, 'same seed, same recipe');
   const a = applyRecipe(x, SR, r), b = applyRecipe(x, SR, r);
   assert.deepEqual(a, b, 'same recipe, same sound');

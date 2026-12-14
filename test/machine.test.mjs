@@ -5,7 +5,9 @@ import assert from 'node:assert/strict';
 import {
   STEPS, SLOTS, DRUMS, newMachine, setStep, toggleStep, clearTrack, hasHits, stepTimes, stepSeconds,
   loopSeconds, nearestStep, clampBpm, saveMachine, restoreMachine, drumKit, renderLoop, SWING,
+  BAR, loopSteps, setBars, copyBar, clampGain,
 } from '../src/core/machine.js';
+import { levelSound } from '../src/core/found.js';
 
 const SR = 44100;
 const peak = (x) => x.reduce((p, v) => Math.max(p, Math.abs(v)), 0);
@@ -78,7 +80,7 @@ test('the drum kit is the same every time, finite and below clipping', () => {
 test('the mixdown puts hits where they belong, pitches sounds, and loops without a gap', () => {
   const kit = drumKit(SR);
   const m = newMachine();
-  m.bpm = 120;
+  m.bpm = 120; m.bars = 1;
   setStep(m, 0, 0, 0);                        // kick on 1
   setStep(m, 0, 8, 0);                        // kick on 3
   const tone = new Float32Array(SR).map((_, i) => Math.sin((2 * Math.PI * 440 * i) / SR) * 0.5);
@@ -97,4 +99,75 @@ test('the mixdown puts hits where they belong, pitches sounds, and loops without
   // Muted rows are left out.
   m.tracks.forEach((t) => { t.mute = true; });
   assert.equal(peak(renderLoop(m, sources, { sampleRate: SR, loops: 1 })), 0);
+});
+
+test('the loop is 4 bars of 4/4 by default, and 1 or 2 bars when you pick them', () => {
+  const m = newMachine();
+  assert.equal(m.bars, 4);
+  assert.equal(loopSteps(m), 4 * BAR);
+  assert.ok(Math.abs(loopSeconds(120, loopSteps(m)) - 8) < 1e-9);   // 4 bars at 120 BPM is 8 s
+  setStep(m, 0, 0, 0); setStep(m, 0, 6, 0);
+  setBars(m, 1);
+  assert.equal(loopSteps(m), BAR);
+  setStep(m, 0, 20, 0);                        // stored, but outside a 1-bar loop
+  setBars(m, 3);                               // not a choice: nothing changes
+  assert.equal(m.bars, 1);
+  setBars(m, 4);                               // going longer repeats bar 1
+  for (const b of [0, 1, 2, 3]) {
+    assert.equal(m.tracks[0].steps[b * BAR], 0);
+    assert.equal(m.tracks[0].steps[b * BAR + 6], 0);
+    assert.equal(m.tracks[0].steps[b * BAR + 4], null);
+  }
+});
+
+test('copying a bar fills the other bars of the loop, for one row or all', () => {
+  const m = newMachine();
+  setStep(m, 1, BAR + 4, 0);                   // snare on beat 2 of bar 2
+  setStep(m, 0, 0, 0);
+  copyBar(m, 1, 1);
+  for (const b of [0, 2, 3]) assert.equal(m.tracks[1].steps[b * BAR + 4], 0);
+  assert.equal(m.tracks[0].steps[BAR], null);  // other rows untouched
+  copyBar(m, 0);
+  assert.equal(m.tracks[0].steps[3 * BAR], 0);
+  assert.equal(m.tracks[1].steps[3 * BAR + 4], 0);  // bar 1 got the snare from the first copy
+});
+
+test('an old one-bar loop comes back repeated to 4 bars; volumes are kept and kept in range', () => {
+  const old = JSON.stringify({ v: 1, bpm: 90, swing: false, tracks: [{ steps: [0, null, null, null, 0], mute: false }], slots: [] });
+  const { machine } = restoreMachine(old);
+  assert.equal(machine.bars, 4);
+  for (const b of [0, 1, 2, 3]) assert.equal(machine.tracks[0].steps[b * BAR + 4], 0);
+  const m = newMachine();
+  m.bars = 2; m.tracks[2].gain = 0.2;
+  const back = restoreMachine(saveMachine(m)).machine;
+  assert.equal(back.bars, 2);
+  assert.equal(back.tracks[2].gain, 0.2);
+  assert.equal(clampGain(5), 1); assert.equal(clampGain(-1), 0);
+  const fresh = newMachine();
+  assert.ok(fresh.tracks.find((t) => t.drum === 'hat').gain < fresh.tracks.find((t) => t.drum === 'kick').gain);
+});
+
+test('a 4-bar mixdown is exactly 4 bars long and a crowded loop stays under clipping', () => {
+  const kit = drumKit(SR);
+  const m = newMachine();
+  m.bpm = 100;
+  for (let i = 0; i < loopSteps(m); i++) m.tracks.forEach((t, ti) => { if (t.kind === 'drum') setStep(m, ti, i, 0); });
+  m.tracks.forEach((t) => { t.gain = 1; });
+  const sources = m.tracks.map((t) => (t.kind === 'drum' ? { samples: kit[t.drum], sampleRate: SR, home: 0 } : null));
+  const out = renderLoop(m, sources, { sampleRate: SR, loops: 1 });
+  assert.equal(out.length, Math.round(loopSeconds(100, 4 * BAR) * SR));
+  assert.ok(out.every(Number.isFinite));
+  assert.ok(peak(out) <= 0.95 + 1e-6);
+});
+
+test('caught sounds are brought to the same loudness: loud ones down, quiet ones up', () => {
+  const tone = (amp) => new Float32Array(SR / 2).map((_, i) => Math.sin((2 * Math.PI * 300 * i) / SR) * amp);
+  const rms = (x) => Math.sqrt(x.reduce((e, v) => e + v * v, 0) / x.length);
+  const loud = levelSound(tone(1)), quiet = levelSound(tone(0.02));
+  assert.ok(Math.abs(rms(loud) - rms(quiet)) < 0.01);
+  assert.ok(rms(loud) < 0.2 && rms(loud) > 0.12);
+  // A sharp click with a long quiet tail is capped by its peak instead.
+  const click = new Float32Array(SR / 2); click[100] = 1; click[101] = -1;
+  assert.ok(peak(levelSound(click)) <= 0.85 + 1e-6);
+  assert.ok(levelSound(new Float32Array(100)).every((v) => v === 0));   // silence stays silence
 });

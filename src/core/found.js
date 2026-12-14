@@ -41,6 +41,22 @@ export function normalise(samples, to = 0.9) {
 }
 
 /** Short fades at both ends, so a cut sound never clicks. */
+/**
+ * Bring a sound to an even loudness, so a soft tap and a long hum sit at about the
+ * same level in a loop: its loud part (above a tenth of its peak) is set to `target`
+ * RMS, without letting the peak go over `peak`.
+ */
+export function levelSound(samples, { target = 0.16, peak = 0.85 } = {}) {
+  let top = 0;
+  for (const v of samples) top = Math.max(top, Math.abs(v));
+  if (!top) return samples.slice();
+  let sum = 0, n = 0;
+  for (const v of samples) if (Math.abs(v) > top * 0.1) { sum += v * v; n++; }
+  const rms = Math.sqrt(sum / Math.max(1, n));
+  const k = Math.min(target / Math.max(rms, 1e-6), peak / top);
+  return samples.map((v) => v * k);
+}
+
 export function fade(samples, sampleRate, { inMs = 3, outMs = 25 } = {}) {
   const out = new Float32Array(samples);
   const a = Math.min(out.length, Math.round((inMs / 1000) * sampleRate));
@@ -296,9 +312,9 @@ function crush(x, sr, { bits = 6, hold = 6 }) {
 }
 
 /** Metal: ring modulation, which turns most sounds into bells and robots. */
-function metal(x, sr, { hz = 180 }) {
+function metal(x, sr, { hz = 180, mix = 1 }) {
   const w = (2 * Math.PI * hz) / sr;
-  return x.map((v, i) => v * Math.sin(w * i));
+  return x.map((v, i) => v * (1 - mix + mix * Math.sin(w * i)));
 }
 
 /** Echo: a few fading repeats. */
@@ -327,21 +343,21 @@ export function pickStep(op, seed) {
   const pick = (a, b) => a + r() * (b - a);
   const one = (list) => list[Math.floor(r() * list.length)];
   switch (op) {
-    case 'stretch': return { op, factor: Math.round(pick(1.6, 4) * 10) / 10, grainMs: Math.round(pick(40, 140)), jitter: Math.round(pick(0.1, 0.6) * 100) / 100, seed: (seed * 7 + 3) >>> 0 };
-    case 'bend': return { op, semis: one([-24, -12, -7, 5, 7, 12]), curve: Math.round(pick(0.5, 2) * 10) / 10 };
+    case 'stretch': return { op, factor: Math.round(pick(1.4, 2.6) * 10) / 10, grainMs: Math.round(pick(40, 140)), jitter: Math.round(pick(0.1, 0.6) * 100) / 100, seed: (seed * 7 + 3) >>> 0 };
+    case 'bend': return { op, semis: one([-12, -7, -5, 5, 7, 12]), curve: Math.round(pick(0.5, 2) * 10) / 10 };
     case 'glitch': return { op, sliceMs: Math.round(pick(25, 110)), seed: (seed * 13 + 5) >>> 0 };
-    case 'crush': return { op, bits: Math.round(pick(3, 7)), hold: Math.round(pick(2, 14)) };
-    case 'metal': return { op, hz: Math.round(pick(40, 600)) };
-    case 'echo': return { op, ms: Math.round(pick(60, 260)), feedback: Math.round(pick(0.3, 0.6) * 100) / 100, repeats: Math.round(pick(2, 5)) };
+    case 'crush': return { op, bits: Math.round(pick(5, 8)), hold: Math.round(pick(2, 6)) };
+    case 'metal': return { op, hz: Math.round(pick(80, 400)), mix: Math.round(pick(0.4, 0.7) * 100) / 100 };
+    case 'echo': return { op, ms: Math.round(pick(80, 240)), feedback: Math.round(pick(0.25, 0.45) * 100) / 100, repeats: Math.round(pick(2, 4)) };
     default: return { op };
   }
 }
 
-/** The dice: two or three mutations, in a random order, all from one seed. */
+/** The dice: one or two mutations, in a random order, all from one seed (more gets too strange to play). */
 export function randomRecipe(seed) {
   const r = rng(seed);
   const ops = Object.keys(MUTATIONS);
-  const count = 2 + (r() < 0.4 ? 1 : 0);
+  const count = 1 + (r() < 0.6 ? 1 : 0);
   const chosen = [];
   while (chosen.length < count) {
     const op = ops[Math.floor(r() * ops.length)];
@@ -350,7 +366,7 @@ export function randomRecipe(seed) {
   return chosen.map((op, i) => pickStep(op, (seed + i * 101) >>> 0));
 }
 
-/** Run a recipe on a sound; the result is faded and brought back to full level. */
+/** Run a recipe on a sound; the result is faded and brought back to an even level. */
 export function applyRecipe(samples, sampleRate, recipe) {
   let x = samples;
   for (const step of recipe) {
@@ -358,7 +374,7 @@ export function applyRecipe(samples, sampleRate, recipe) {
     if (!m || !x.length) continue;
     x = m.run(x, sampleRate, step);
   }
-  return x.length ? fade(normalise(x), sampleRate) : new Float32Array(0);
+  return x.length ? fade(levelSound(x), sampleRate) : new Float32Array(0);
 }
 
 /** Plain words for a recipe ("Reversed, then stretched ×2.4"). */

@@ -125,3 +125,13 @@ body[data-view="sounds"] .player { display: none; }
   .pm-step { min-height: 48px; }
   .pm-transport .primary { flex: 1 1 100%; }
 }
+
+/* Loop length and bar pages */
+.pm-bars, .pm-pages, .pm-page-btns { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pm-bars { margin: 8px 0; }
+.pm-pages { justify-content: space-between; margin: 8px 0; }
+.pm-bar-len.on, .pm-page.on { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
+.pm-page.now:not(.on) { box-shadow: inset 0 -3px 0 var(--warm); }
+.pm-page.on.now { box-shadow: inset 0 -3px 0 var(--warm); }
+.pm-vol { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-soft); }
+.pm-vol input { width: 110px; accent-color: var(--accent); }
