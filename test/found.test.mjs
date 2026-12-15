@@ -95,6 +95,9 @@ test('found: diary helpers', () => {
   ]);
   assert.deepEqual(g.map((d) => d.day), ['2026-12-14', '2026-12-13']);
   assert.deepEqual(g[0].items.map((e) => e.id), [3, 2]);
+  // Days are your own: in Nepal (UTC+5:45) 20:00 UTC on the 14th is already the 15th.
+  const np = groupByDay([{ id: 1, createdAt: '2026-12-14T20:00:00Z' }, { id: 2, createdAt: '2026-12-14T18:00:00Z' }], { tzMinutes: 345 });
+  assert.deepEqual(np.map((d) => [d.day, d.items.map((e) => e.id)]), [['2026-12-15', [1]], ['2026-12-14', [2]]]);
   assert.match(defaultSoundName(new Date(2026, 11, 14, 9, 5)), /^Sound, 14 Dec 09:05$/);
 });
 
@@ -118,4 +121,13 @@ test('found: your humming voice is one settled note of the hum, with the pitch y
   assert.equal(voiceFromHum(h.samples, h.sampleRate, notes.map((n) => ({ ...n, end: n.start + 0.1 }))), null);
   assert.equal(voiceFromHum(h.samples, h.sampleRate, notes.map((n) => ({ ...n, midi: n.midi + 2 }))), null);
   assert.equal(voiceFromHum(h.samples, h.sampleRate, notes.map((n) => ({ ...n, pitch: null }))), null);
+});
+
+test('found: glitch slices fade in and out fully, so the stutter doesn’t click', () => {
+  const x = new Float32Array(SR).fill(0.5);                  // a steady level: any jump is a slice edge
+  const y = MUTATIONS.glitch.run(x, SR, { sliceMs: 40, seed: 3 });
+  let jump = 0;
+  for (let i = 1; i < y.length; i++) jump = Math.max(jump, Math.abs(y[i] - y[i - 1]));
+  assert.ok(jump < 0.05, `largest step between samples ${jump.toFixed(3)}`);
+  assert.equal(y[0], 0);
 });

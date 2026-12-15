@@ -147,7 +147,7 @@ export function restoreMachine(text) {
     m.bars = s.v === 1 ? 1 : BARS.includes(s.bars) ? s.bars : DEFAULT_BARS;
     (s.tracks || []).slice(0, m.tracks.length).forEach((t, i) => {
       const steps = Array.isArray(t?.steps) ? t.steps.slice(0, STEPS) : [];
-      m.tracks[i].steps = emptySteps().map((_, k) => (Number.isFinite(steps[k]) ? (isDrum(m.tracks[i]) ? 0 : Math.round(steps[k])) : null));
+      m.tracks[i].steps = emptySteps().map((_, k) => (Number.isFinite(steps[k]) ? (isDrum(m.tracks[i]) ? 0 : Math.min(127, Math.max(0, Math.round(steps[k])))) : null));
       m.tracks[i].mute = !!t?.mute;
       if (t && 'gain' in t) m.tracks[i].gain = clampGain(t.gain);
     });

@@ -655,7 +655,11 @@ function showView(name) {
   if (name === 'hum') renderTrace();
   if (name === 'notes') renderRoll();
   if (name === 'play') renderInstrument(); // the staff wraps to the width it has
-  if (name === 'sounds') found?.show();
+  if (name === 'sounds') {
+    // The Sounds tab has no Stop for the hum or the notes, so they don't keep playing behind it.
+    if (state.playing) { stopPlayback(); setPlaying(null); }
+    found?.show();
+  }
   if (name === 'chords') {
     if (moodsStale) { renderMoods(); renderPlayer(); }
     $('moods').querySelector('.mood.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });

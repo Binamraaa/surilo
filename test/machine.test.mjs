@@ -216,3 +216,11 @@ test('a voice row plays one note at a time, in the saved loop as in playback', (
   assert.ok(Math.abs(at(monoSeam, 0) - 0.5 * g) < 1e-4, 'mono: only the first note at the top of the loop');
   assert.ok(Math.abs(at(monoSeam, 15) - 0.5 * g) < 1e-4, 'the last note sounds up to the seam');
 });
+
+test('a saved sound step far out of range comes back as a playable note, not an endless speed-up', () => {
+  const m = newMachine();
+  const saved = JSON.parse(saveMachine(m));
+  saved.tracks[4].steps[0] = 1e6; saved.tracks[4].steps[1] = -50; saved.tracks[4].steps[2] = 64.4;
+  const back = restoreMachine(JSON.stringify(saved)).machine;
+  assert.deepEqual(back.tracks[4].steps.slice(0, 3), [127, 0, 64]);
+});

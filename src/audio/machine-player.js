@@ -77,20 +77,31 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
 
   function book() {
     const c = getCtx(), m = getMachine();
+    // The timer stalled (screen locked, tab in the background): skip the steps that went by,
+    // as the metronome does, instead of playing them all at once when it wakes.
+    const late = c.currentTime - nextTime;
+    if (late > AHEAD) {
+      const d = stepSeconds(m.bpm), n = Math.ceil(late / d);
+      nextStep = (nextStep + n) % loopSteps(m);
+      nextTime += n * d;
+    }
     while (nextTime < c.currentTime + AHEAD) {
       if (nextStep >= loopSteps(m)) nextStep = 0;   // the loop was made shorter while playing
       const d = stepSeconds(m.bpm);
       const at = nextTime + (m.swing && nextStep % 2 ? SWING * d : 0);
       m.tracks.forEach((t, ti) => { const v = t.steps[nextStep]; if (v != null && !t.mute) hit(ti, v, at); });
       booked.push({ step: nextStep, time: at });
-      if (booked.length > 8) booked.shift();
+      if (booked.length > 16) booked.shift();   // enough to look back past the output delay
       nextStep = (nextStep + 1) % loopSteps(m);
       nextTime += d;
     }
   }
 
+  /** How long after its time a hit is heard: the output's own delay (large on Bluetooth). */
+  const heardAfter = (c) => Math.max(0, Math.min(0.5, c.outputLatency || c.baseLatency || 0));
+
   function draw() {
-    const now = getCtx().currentTime;
+    const c = getCtx(), now = c.currentTime - heardAfter(c);
     let cur = null;
     for (const b of booked) if (b.time <= now) cur = b.step;
     onStep(cur);
@@ -127,8 +138,10 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
       const now = c.currentTime;
       hit(ti, value, now + 0.005);
       if (!playing || !booked.length) return null;
+      // You tap with what you hear, and each step is heard a little after its time.
+      const heard = now - heardAfter(c);
       let best = null;
-      for (const b of booked) if (!best || Math.abs(b.time - now) < Math.abs(best.time - now)) best = b;
+      for (const b of booked) if (!best || Math.abs(b.time - heard) < Math.abs(best.time - heard)) best = b;
       return best.step;
     },
   };

@@ -25,7 +25,7 @@ import { encodeWav, decodeWav } from '../core/wav.js';
 import { startMic, decodeFile } from '../audio/mic.js';
 import { createSampler } from '../audio/sampler.js';
 import { createMachinePlayer } from '../audio/machine-player.js';
-import { listSounds, addSound, getSound, deleteSound, soundsAvailable } from './sound-store.js';
+import { listSounds, addSound, getSound, deleteSound, soundsAvailable, updateSound } from './sound-store.js';
 
 export const SOUND_FORMAT = 'surilo-sound';
 const STORE = 'surilo-machine';
@@ -580,18 +580,20 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   function mutate(recipe) {
     const s = cur();
     if (!s) return;
-    const next = applyRecipe(s.sound, s.sampleRate, recipe);
+    // Made from the original with the whole recipe, as Undo and the diary rebuild it, so the
+    // sound you keep is exactly the one you heard (not one levelled and faded between steps).
+    const next = applyRecipe(s.original, s.sampleRate, [...s.recipe, ...recipe]);
     if (next.length < s.sampleRate * 0.02) { say('That mutation left almost nothing. Try another.', true); return; }
     s.undo.push(s.recipe);
     s.recipe = [...s.recipe, ...recipe];
-    s.kept = false;
+    s.kept = false; s.renameOnly = false;
     setSound(next);
   }
 
   function setRecipe(recipe) {
     const s = cur();
     s.recipe = recipe;
-    s.kept = false;
+    s.kept = false; s.renameOnly = false;
     setSound(recipe.length ? applyRecipe(s.original, s.sampleRate, recipe) : levelSound(s.original));
   }
 
@@ -604,6 +606,17 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (!s) return;
     const name = $('fs-name').value.trim() || defaultSoundName();
     const tags = [...new Set([...parseTags($('fs-tags').value), ...autoTags({ pitched: s.pitch.pitched, seconds: s.sound.length / s.sampleRate, root: s.pitch.root })])];
+    if (s.id && s.renameOnly) {
+      try {
+        if (await updateSound(s.id, { name, tags })) {
+          Object.assign(s, { name, tags, kept: true, renameOnly: false });
+          say(`Saved the new name and tags for ${name}.`);
+          await refreshDiary();
+          drawAll();
+          return;
+        }
+      } catch { /* gone from the diary: keep it as a new one below */ }
+    }
     const record = {
       id: uid(), name, createdAt: new Date().toISOString(), tags, root: s.pitch.root, pitched: s.pitch.pitched,
       recipe: s.recipe, seconds: Math.round((s.sound.length / s.sampleRate) * 100) / 100, sampleRate: s.sampleRate,
@@ -611,7 +624,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     };
     try {
       await addSound(record, encodeWav(s.original, s.sampleRate), encodeWav(s.sound, s.sampleRate));
-      Object.assign(s, { id: record.id, name, tags, kept: true });
+      Object.assign(s, { id: record.id, name, tags, kept: true, renameOnly: false });
       say(`Kept ${name} in your sound diary. It comes back in the machine next time.`);
       remember();
       await refreshDiary();
@@ -756,15 +769,19 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   $('fs-file').addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
   $('fs-hear').addEventListener('click', () => { const s = cur(); if (!s) return; stopOthers(); sampler.load(s.sound, s.sampleRate, s.pitch.midi); sampler.playRaw(); });
   $('fs-chords').addEventListener('change', (e) => { withChords = e.target.checked; });
+  // Whether the tune is playing: not sampler.playing, which is also true while a tapped pad rings.
+  let tuneOn = false;
+  const tuneOff = () => { tuneOn = false; $('fs-tune').textContent = '▶ Play my tune with it'; };
   $('fs-tune').addEventListener('click', () => {
-    if (sampler.playing) { sampler.stop(); return; }
+    if (tuneOn) { sampler.stop(); tuneOff(); return; }
     const t = getTune(), s = cur();
     if (!t?.notes?.length || !s) return;
     stopOthers();
     if (player.playing) togglePlay();
     sampler.load(s.sound, s.sampleRate, s.pitch.midi);
+    tuneOn = true;
     $('fs-tune').textContent = '■ Stop';
-    sampler.playTune(t.notes, { progression: withChords ? t.progression : null, onEnd: () => { $('fs-tune').textContent = '▶ Play my tune with it'; } });
+    sampler.playTune(t.notes, { progression: withChords ? t.progression : null, onEnd: tuneOff });
   });
   $('fs-dice').addEventListener('click', () => mutate(randomRecipe(seed())));
   $('fs-muts').addEventListener('click', (e) => { const b = e.target.closest('.fs-mut'); if (b) mutate([pickStep(b.dataset.op, seed())]); });
@@ -777,7 +794,8 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const s = cur();
     if (!s) return;
     if (field === 'name') { s.name = $('fs-name').value.trim() || s.name; drawMachine(); }
-    if (s.kept) { s.kept = false; $('fs-save').textContent = 'Keep it'; $('fs-save').disabled = false; }
+    // Only the name or tags changed: keeping it again updates its diary entry, not a second copy.
+    if (s.kept) { s.kept = false; if (s.id) s.renameOnly = true; $('fs-save').textContent = 'Keep it'; $('fs-save').disabled = false; }
   };
   $('fs-name').addEventListener('input', edited('name'));
   $('fs-tags').addEventListener('input', edited('tags'));
@@ -825,7 +843,9 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     let changed = false;
     await Promise.all(saved.slots.map(async (x, i) => {
       if (!x) return;
-      try { const s = await fromDiary(x.id, x.recipe); if (s) { slots[i] = s; changed = true; } } catch { /* gone or unreadable */ }
+      // Only into a row that's still empty: a sound caught or opened while the diary was
+      // loading is newer than the one remembered there.
+      try { const s = await fromDiary(x.id, x.recipe); if (s && !slots[i]) { slots[i] = s; changed = true; } } catch { /* gone or unreadable */ }
     }));
     // A sound that didn't come back (never kept, or deleted from the diary) leaves its row
     // empty: its hits go too, or they'd count in the loop and play whatever is caught next.

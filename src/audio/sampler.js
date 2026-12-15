@@ -32,6 +32,10 @@ export function createSampler(getCtx) {
     src.playbackRate.value = rate ?? rateFor(root, midi);
     const g = c.createGain();
     g.gain.setValueAtTime(gain, when);
+    src.connect(g); g.connect(output(c));
+    // start before stop: a source stopped before it was started throws (Chrome), which cut
+    // "Play my tune" off at its first note whenever the sound was longer than the note.
+    src.start(when);
     if (dur != null) {
       const length = buffer.duration / src.playbackRate.value;
       if (dur < length) {
@@ -40,8 +44,6 @@ export function createSampler(getCtx) {
         src.stop(when + dur + 0.1);
       }
     }
-    src.connect(g); g.connect(output(c));
-    src.start(when);
     voices.add(src);
     src.onended = () => voices.delete(src);
     return src;

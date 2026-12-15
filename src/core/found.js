@@ -80,7 +80,7 @@ export function trimSound(samples, sampleRate, { floorDb = -30, maxSeconds = MAX
     for (let j = i; j < end; j++) s += samples[j] * samples[j];
     levels.push(Math.sqrt(s / (end - i)));
   }
-  const top = Math.max(0, ...levels);
+  const top = levels.reduce((a, b) => (b > a ? b : a), 0); // not Math.max(...levels): a long file passes Safari's argument limit
   if (top < 1e-4) return new Float32Array(0);
   const floor = top * 10 ** (floorDb / 20);
   const first = levels.findIndex((l) => l >= floor);
@@ -317,7 +317,8 @@ function glitch(x, sr, { sliceMs = 60, seed = 1, repeat = 0.35, flip = 0.25, dro
     if (k <= 0) break;
     // 2 ms fades on each slice: the stutter shouldn't click.
     const f = Math.min(Math.floor(k / 2), Math.round(0.002 * sr));
-    for (let i = 0; i < k; i++) out[o + i] = p[i] * Math.min(1, i / f || 1, (k - 1 - i) / f || 1);
+    // (Not `i / f || 1`: that is 1 at i = 0, leaving each slice's first and last sample at full level.)
+    for (let i = 0; i < k; i++) out[o + i] = p[i] * (f ? Math.min(1, i / f, (k - 1 - i) / f) : 1);
     o += k;
   }
   return out;
@@ -440,10 +441,19 @@ export function parseTags(text) {
 }
 
 /** Group diary entries by the day they were caught, newest day first. */
-export function groupByDay(entries) {
+export function groupByDay(entries, { tzMinutes = null } = {}) {
+  // Your own calendar day, not UTC's (in Nepal a sound caught before 05:45 is still today's).
+  // tzMinutes: a fixed offset from UTC, for tests; by default this device's, for that date.
+  const dayOf = (iso) => {
+    const t = new Date(iso);
+    if (Number.isNaN(t.getTime())) return String(iso).slice(0, 10);
+    const d = tzMinutes == null ? t : new Date(t.getTime() + tzMinutes * 60000);
+    const [y, m, dd] = tzMinutes == null ? [d.getFullYear(), d.getMonth() + 1, d.getDate()] : [d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate()];
+    return `${y}-${String(m).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
+  };
   const days = new Map();
   for (const e of [...entries].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))) {
-    const day = String(e.createdAt).slice(0, 10);
+    const day = dayOf(e.createdAt);
     if (!days.has(day)) days.set(day, []);
     days.get(day).push(e);
   }
