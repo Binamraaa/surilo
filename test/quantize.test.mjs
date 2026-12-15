@@ -125,6 +125,21 @@ test('end to end: fast runs and dotted rhythms come out in sixteenths, at any te
   }
 });
 
+test('end to end: two repeated quarters sung loud then soft stay two quarters, not one half', () => {
+  // Before 2026-12-15 a repeated note only split when the voice came back to 0.75 of the
+  // first note's peak, so "twin-kle" with a softer second syllable became one half note.
+  for (const soft of [0.65, 0.5]) for (const bpm of [80, 110]) for (const gap of [0.03, 0.06]) {
+    const melody = DEMO_MELODIES['Twinkle Twinkle'].map(([m, b], i, all) => (i && all[i - 1][0] === m ? [m, b, soft] : [m, b]));
+    const h = synthHum(melody, { bpm, gap });
+    const { notes } = transcribe(analyseBuffer(h.samples, h.sampleRate));
+    const r = quantize(notes, steadyTempo({ bpm, origin: h.grid.origin }));
+    const label = `second note at ${soft}, ${bpm} BPM, gap ${gap} s`;
+    assert.equal(notes.length, melody.length, label);
+    assert.deepEqual(pieces(r), ['q', 'q', 'q', 'q', 'q', 'q', 'h', 'q', 'q', 'q', 'q', 'q', 'q', 'h'], label);
+    assert.deepEqual(notes.map((n) => n.midi), h.truth.map((n) => n.midi), label);
+  }
+});
+
 test('6/8: a quick pair inside a dotted-quarter group', () => {
   // In 6/8 a beat is an eighth; [67, 0.5] is a sixteenth.
   const jig = [[67, 1], [69, 0.5], [71, 0.5], [72, 1], [74, 3]];

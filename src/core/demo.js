@@ -47,7 +47,8 @@ function rng(seed = 1) {
 }
 
 /**
- * @param {Array<[number, number]>} melody  [midi, beats]
+ * @param {Array<[number, number, number?]>} melody  [midi, beats] or [midi, beats, gain]: gain (default 1)
+ *   sings that note softer or louder, as singers do ("twin-kle", the second note softer)
  * @param {object} [o]
  * @returns {{samples: Float32Array, sampleRate: number,
  *   truth: Array<{midi:number, start:number, end:number, beat:number, beats:number}>,
@@ -85,7 +86,7 @@ export function synthHum(melody, o = {}) {
   let b0 = 0;
   let phase = 0;
 
-  for (const [m, beats] of melody) {
+  for (const [m, beats, gain = 1] of melody) {
     const dur = steady ? beats * beat : timeAt(b0 + beats) - timeAt(b0);
     // A late or jittery singer starts off the beat but still lets go on time.
     const shift = timing ? (lateMs + (jit() * 2 - 1) * jitterMs) / 1000 : 0;
@@ -108,7 +109,7 @@ export function synthHum(melody, o = {}) {
       // A hum is mostly fundamental with a few soft harmonics (closed-mouth "mmm").
       const voice = Math.sin(phase) + 0.45 * Math.sin(2 * phase) + 0.2 * Math.sin(3 * phase) + 0.08 * Math.sin(4 * phase);
       const env = Math.min(1, t / 0.03) * Math.min(1, (sounding - t) / 0.05);
-      out[s0 + i] += 0.25 * voice * env;
+      out[s0 + i] += 0.25 * gain * voice * env; // 0.25 * 1 is exactly 0.25: unchanged when gain isn't given
     }
     t0 += dur;
     b0 += beats;

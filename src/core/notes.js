@@ -70,6 +70,8 @@ export function estimateTuningOffset(frames, minCount = 5) {
  * @param {number} [opts.mergeGapMs=0]    join same-pitch notes split by a dropout shorter than this
  * @param {number} [opts.dipRatio=0.45]   a loudness dip below this × the note's peak…
  * @param {number} [opts.riseRatio=0.75]  …followed by a rise above this re-articulates (repeated notes: "mm-mm")
+ * @param {number} [opts.reRise=2]        …and so does a softer comeback on the same pitch: back above the dip
+ *   line (dipRatio × peak) and at least this × the quietest point of the dip ("twin-kle", sung softer the second time)
  * @param {number} [opts.attack=0.25]     the share of a note's start ignored when reading its pitch
  * @param {number} [opts.blipRatio=0.4]   a note quieter than this × the typical note…
  * @param {number} [opts.blipMs=200]      …and shorter than this is a stray sound, not a hummed note
@@ -92,7 +94,7 @@ export function framesToNotes(frames, opts = {}) {
 export function segmentNotes(frames, opts = {}) {
   const {
     minNoteMs = 90, maxGapMs = 70, changeSemis = 0.6, changeMs = 80,
-    smoothRadius = 2, dipRatio = 0.45, riseRatio = 0.75, mask = null, attack = 0.25, open = false,
+    smoothRadius = 2, dipRatio = 0.45, riseRatio = 0.75, reRise = 2, mask = null, attack = 0.25, open = false,
   } = opts;
   if (frames.length < 2) return [];
 
@@ -115,19 +117,24 @@ export function segmentNotes(frames, opts = {}) {
   let pending = [];    // frames that disagree with the current note
   let peak = 0;        // loudest level in the current note
   let dip = false;     // has the level dropped since the peak?
+  let trough = Infinity; // the quietest point since it dropped
   const minFrames = Math.max(2, Math.round(minNoteMs / 1000 / hop));
 
   const close = () => {
     if (cur && cur.frames.length) segments.push(cur.frames);
-    cur = null; pending = []; gap = 0; peak = 0; dip = false;
+    cur = null; pending = []; gap = 0; peak = 0; dip = false; trough = Infinity;
   };
-  const start = (fs) => { cur = { frames: fs }; peak = Math.max(...fs.map((x) => x.level ?? 0)); dip = false; };
+  const start = (fs) => { cur = { frames: fs }; peak = Math.max(...fs.map((x) => x.level ?? 0)); dip = false; trough = Infinity; };
   // Median over a long window (~0.7 s) so the centre doesn't chase vibrato.
   const centre = (seg) => median(seg.frames.slice(-60).map((f) => f.midi));
 
+  let lastLevel = 0;   // the frame before's level (is the voice still getting louder?)
   for (const f of sm) {
     const level = f.level ?? 0;
+    const before = lastLevel;
+    lastLevel = level;
     if (cur && level < peak * dipRatio) dip = true;
+    if (dip) trough = Math.min(trough, level);
     if (f.midi == null) {
       gap++;
       if (gap > maxGap) close();
@@ -137,8 +144,17 @@ export function segmentNotes(frames, opts = {}) {
     const click = masked(f.t);
     if (!cur) { if (!click) start([f]); continue; }
 
-    // Re-articulation: same pitch, but the voice dipped and came back ("da-da").
-    if (!click && dip && level >= peak * riseRatio && cur.frames.length >= minFrames) {
+    // Re-articulation: same pitch, but the voice dipped and came back ("da-da"). The
+    // second note is often sung softer than the first, so on the same pitch, coming back
+    // above the dip line and well up from the quietest point counts too, once the level
+    // stops rising (before 2026-12-15 only a return to 0.75 of the first note's peak did,
+    // and two repeated quarters sung "loud-soft" were read as one half note). Waiting for
+    // the top of the rise means a note that comes back loud still splits exactly where it
+    // did, and a change of pitch is left to the rules below.
+    const softer = level >= peak * dipRatio && level >= trough * reRise && level <= before
+      && Math.abs(f.midi - centre(cur)) < changeSemis;
+    const back = level >= peak * riseRatio || softer;
+    if (!click && dip && back && cur.frames.length >= minFrames) {
       if (pending.length) cur.frames.push(...pending);
       segments.push(cur.frames);
       start([f]);
