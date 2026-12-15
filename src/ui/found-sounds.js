@@ -386,12 +386,12 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     // snapped the same way at the loop's tempo. Only the note starts go in (a loop row holds hits).
     let written, barLen = BAR, bpm = null;
     if (h.rhythm && h.tempo) {
-      written = h.rhythm.notes.map((q, i) => ({ midi: h.notes[i].midi, e: q.e }));
+      written = h.rhythm.notes.map((q, i) => ({ midi: h.notes[i].midi + (h.shift || 0), e: q.e }));
       barLen = h.rhythm.barLen;
       bpm = humBpm(h.tempo);
     } else {
       const r = quantize(h.notes, steadyTempo({ bpm: m.bpm, origin: h.notes[0].start }));
-      written = r.notes.map((q, i) => ({ midi: h.notes[i].midi, e: q.e }));
+      written = r.notes.map((q, i) => ({ midi: h.notes[i].midi + (h.shift || 0), e: q.e }));
     }
     const tune = tuneSteps(written, { barLen });
 

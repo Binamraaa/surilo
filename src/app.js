@@ -1075,12 +1075,14 @@ let found = null; // the Sounds section (ui/found-sounds.js): self-contained, it
 function tuneForSounds() {
   if (!state.notes.length) return { key: state.home || null, notes: [], progression: null, hum: null };
   const p = playable(state.progression);
-  // For "Your hum in the loop": the notes in hum seconds with the pitch actually sung (raw,
-  // moved with the octave buttons like the notes), the written rhythm if there's a beat,
-  // and the recording to take the voice from.
+  // For "Your hum in the loop": the notes as sung (state.notes carry the octave buttons' shift,
+  // their raw pitch doesn't), so the voice is cut and re-pitched from what the recording really
+  // holds; the shift, to write the notes into the loop as they play on the Notes tab; the written
+  // rhythm if there's a beat; and the recording.
   const shift = state.octave * 12;
   const hum = {
-    notes: state.notes.map((n) => ({ midi: n.midi, pitch: Number.isFinite(n.pitch) ? n.pitch + shift : null, start: n.start, end: n.end })),
+    notes: state.notes.map((n) => ({ midi: n.midi - shift, pitch: Number.isFinite(n.pitch) ? n.pitch : null, start: n.start, end: n.end })),
+    shift,
     rhythm: state.rhythm,
     tempo: state.tempo ? { bpm: state.tempo.bpm, sig: state.tempo.sig } : null,
     recording: state.recording,
