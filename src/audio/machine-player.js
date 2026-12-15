@@ -5,7 +5,7 @@
 // the page is busy. Tempo, swing, mutes and hits are read live, so changes are heard
 // on the next step. Shares the app's AudioContext but has its own output and stop.
 
-import { stepSeconds, SWING, loopSteps, isDrum } from '../core/machine.js';
+import { stepSeconds, SWING, loopSteps, isDrum, MONO_FADE } from '../core/machine.js';
 
 const AHEAD = 0.12, TICK = 25;
 
@@ -22,6 +22,7 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
   const booked = [];                    // {step, time}, for the playhead and for live taps
   const voices = new Set();
   const buffers = new WeakMap();        // samples → AudioBuffer
+  const lastOf = new Map();             // track → its latest {s, g}, for rows that play one note at a time
 
   const output = (c) => {
     if (out?.context === c) return out;
@@ -55,9 +56,23 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
     const g = c.createGain();
     g.gain.value = t.gain;
     s.connect(g); g.connect(output(c));
-    s.start(Math.max(when, c.currentTime));
+    const at = Math.max(when, c.currentTime);
+    // A voice playing a tune (mono) sounds one note at a time: the note before fades out
+    // as this one starts, as in the saved loop file (renderLoop).
+    if (src.mono) {
+      const prev = lastOf.get(ti);
+      if (prev) {
+        try {
+          prev.g.gain.setValueAtTime(t.gain, at);
+          prev.g.gain.linearRampToValueAtTime(0, at + MONO_FADE);
+          prev.s.stop(at + MONO_FADE + 0.01);
+        } catch { /* already finished */ }
+      }
+      lastOf.set(ti, { s, g });
+    }
+    s.start(at);
     voices.add(s);
-    s.onended = () => voices.delete(s);
+    s.onended = () => { voices.delete(s); if (lastOf.get(ti)?.s === s) lastOf.delete(ti); };
   }
 
   function book() {
@@ -102,6 +117,7 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
       // Hits already sounding ring out; hits booked for later are cancelled.
       for (const v of voices) { try { v.stop(now + 0.05); } catch { /* already done */ } }
       booked.length = 0;
+      lastOf.clear();
       onStep(null);
     },
     /** Play a hit now, as from a pad. Returns the loop step it lands nearest, if playing. */

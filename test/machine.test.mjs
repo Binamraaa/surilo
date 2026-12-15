@@ -171,3 +171,48 @@ test('caught sounds are brought to the same loudness: loud ones down, quiet ones
   assert.ok(peak(levelSound(click)) <= 0.85 + 1e-6);
   assert.ok(levelSound(new Float32Array(100)).every((v) => v === 0));   // silence stays silence
 });
+
+test('your hummed tune goes onto a sound row note for note, in the shortest loop that holds it', async () => {
+  const { tuneSteps } = await import('../src/core/machine.js');
+  // Starts as written on the Notes tab, in sixteenths (bar 1 beat 1 = 0).
+  const one = tuneSteps([{ midi: 60, e: 0 }, { midi: 62, e: 4 }, { midi: 64.2, e: 8 }, { midi: 65, e: 14 }]);
+  assert.equal(one.bars, 1);
+  assert.equal(one.dropped, 0);
+  assert.deepEqual([0, 4, 8, 14].map((i) => one.steps[i]), [60, 62, 64, 65]);
+  assert.equal(one.steps.filter((v) => v != null).length, 4, 'nothing added');
+  // A pickup before bar 1 (negative e): the loop starts at the pickup's bar, so beats stay beats.
+  const pickup = tuneSteps([{ midi: 67, e: -4 }, { midi: 69, e: 0 }, { midi: 71, e: 16 }]);
+  assert.deepEqual([12, 16, 32].map((i) => pickup.steps[i]), [67, 69, 71]);
+  assert.equal(pickup.bars, 4);
+  // Longer than 4 bars: the notes that don't fit are counted, not squeezed in.
+  const long = tuneSteps(Array.from({ length: 24 }, (_, i) => ({ midi: 60 + (i % 5), e: i * 4 })));
+  assert.equal(long.bars, 4);
+  assert.equal(long.dropped, 8);
+  assert.equal(long.steps.length, STEPS);
+  // 3/4: positions count from the hum's own bar, sixteenth for sixteenth.
+  const waltz = tuneSteps([{ midi: 60, e: 12 }, { midi: 64, e: 20 }, { midi: 67, e: 24 }], { barLen: 12 });
+  assert.deepEqual([0, 8, 12].map((i) => waltz.steps[i]), [60, 64, 67]);
+  assert.equal(waltz.bars, 1);
+  assert.deepEqual(tuneSteps([]).steps.filter((v) => v != null), []);
+});
+
+test('a voice row plays one note at a time, in the saved loop as in playback', () => {
+  const m = newMachine();
+  setBars(m, 1);
+  const long = { samples: new Float32Array(SR).fill(0.5), sampleRate: SR, home: 60 }; // 1 s: longer than a step
+  setStep(m, 4, 0, 60); setStep(m, 4, 2, 60);
+  const at = (x, step) => x[Math.round((step * stepSeconds(m.bpm) + 0.002) * SR)];
+  const poly = renderLoop(m, [null, null, null, null, long], { sampleRate: SR, loops: 1 });
+  const mono = renderLoop(m, [null, null, null, null, { ...long, mono: true }], { sampleRate: SR, loops: 1 });
+  const g = m.tracks[4].gain;
+  assert.ok(Math.abs(at(poly, 3) - 2 * 0.5 * g) < 1e-4, 'overlapping hits add up');
+  assert.ok(Math.abs(at(mono, 3) - 0.5 * g) < 1e-4, 'mono: the first note stopped where the second began');
+  assert.ok(Math.abs(at(mono, 1) - 0.5 * g) < 1e-4, 'and sounded until then');
+  // At the seam: a note near the end would wrap round onto the first one; mono stops it there.
+  setStep(m, 4, 14, 60);
+  const polySeam = renderLoop(m, [null, null, null, null, long], { sampleRate: SR, loops: 1 });
+  const monoSeam = renderLoop(m, [null, null, null, null, { ...long, mono: true }], { sampleRate: SR, loops: 1 });
+  assert.ok(Math.abs(at(polySeam, 0) - 2 * 0.5 * g) < 1e-4, 'the step-14 note wraps onto step 0');
+  assert.ok(Math.abs(at(monoSeam, 0) - 0.5 * g) < 1e-4, 'mono: only the first note at the top of the loop');
+  assert.ok(Math.abs(at(monoSeam, 15) - 0.5 * g) < 1e-4, 'the last note sounds up to the seam');
+});

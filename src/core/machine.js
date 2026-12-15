@@ -20,6 +20,7 @@ export const DRUMS = ['kick', 'snare', 'hat', 'clap'];
 export const DRUM_NAMES = { kick: 'Kick', snare: 'Snare', hat: 'Hat', clap: 'Clap' };
 export const MIN_BPM = 60, MAX_BPM = 180, DEFAULT_BPM = 100;
 export const SWING = 0.33;               // how far the off-beat sixteenths lean late, as a share of a step
+export const MONO_FADE = 0.012;          // s: a one-note-at-a-time row fades a note out this fast when the next starts
 
 export const clampBpm = (bpm) => Math.max(MIN_BPM, Math.min(MAX_BPM, Math.round(Number(bpm) || DEFAULT_BPM)));
 export const stepSeconds = (bpm) => 60 / clampBpm(bpm) / 4;
@@ -87,6 +88,30 @@ export function setBars(m, bars) {
   return m;
 }
 export const hasHits = (m) => m.tracks.some((t) => t.steps.slice(0, loopSteps(m)).some((s) => s != null));
+
+/**
+ * Your hummed tune as the hits of one sound row: each note on the sixteenth it starts on,
+ * at its own note. Nothing is added or moved: it is the tune as written on the Notes tab.
+ * `notes`: [{midi, e}], e = start in sixteenths (any origin, as `quantize` gives them);
+ * `barLen`: sixteenths per bar of the hum (16 in 4/4, 12 in 3/4 and 6/8). The loop starts at
+ * the bar of the first note and takes the shortest length (1, 2 or 4 bars of 4/4) that holds
+ * the tune; notes that start past 4 bars don't fit and are counted in `dropped`.
+ * @returns {{steps: Array<number|null>, bars: number, dropped: number}}
+ */
+export function tuneSteps(notes, { barLen = BAR } = {}) {
+  const steps = emptySteps();
+  if (!notes.length) return { steps, bars: 1, dropped: 0 };
+  const from = Math.floor(Math.min(...notes.map((n) => n.e)) / barLen) * barLen;
+  let last = 0, dropped = 0;
+  for (const n of notes) {
+    const at = Math.round(n.e - from);
+    if (at >= STEPS) { dropped++; continue; }
+    steps[at] = Math.round(n.midi);
+    last = Math.max(last, at);
+  }
+  const bars = BARS.find((b) => last < b * BAR) ?? DEFAULT_BARS;
+  return { steps, bars, dropped };
+}
 
 /** When each step starts, in seconds from the top of the loop. Swing leans the off-beats late. */
 export function stepTimes(bpm, swing = false, steps = BAR) {
@@ -207,7 +232,9 @@ export function drumKit(sampleRate) {
  * The loop as plain samples, `loops` times over. `sources[ti]` is {samples, sampleRate,
  * home} for each track (null if the slot is empty); a sound hit at note `n` is played
  * at 2^((n − home)/12) speed, a drum as is. Hits that ring past the end wrap round to
- * the start, so the file repeats seamlessly.
+ * the start, so the file repeats seamlessly. A source with `mono: true` (a voice playing a
+ * tune) sounds one note at a time: each hit stops, with a short fade, where its row's next
+ * hit starts, as in playback.
  */
 export function renderLoop(m, sources, { sampleRate = 48000, loops = 2 } = {}) {
   const steps = loopSteps(m);
@@ -215,18 +242,29 @@ export function renderLoop(m, sources, { sampleRate = 48000, loops = 2 } = {}) {
   const loopLen = loopSeconds(m.bpm, steps);
   const n = Math.round(loopLen * loops * sampleRate);
   const out = new Float32Array(n);
+  const fadeLen = Math.round(MONO_FADE * sampleRate);
   m.tracks.forEach((t, ti) => {
     const src = sources[ti];
     if (t.mute || !src?.samples?.length) return;
+    const hits = t.steps.slice(0, steps).map((v, si) => (v == null ? null : si)).filter((si) => si != null);
     for (let loop = 0; loop < loops; loop++) {
-      t.steps.slice(0, steps).forEach((v, si) => {
-        if (v == null) return;
+      hits.forEach((si, h) => {
+        const v = t.steps[si];
         const start = Math.round((loop * loopLen + times[si]) * sampleRate);
         const rate = (src.sampleRate / sampleRate) * (isDrum(t) ? 1 : 2 ** ((v - src.home) / 12));
-        const x = src.samples, len = Math.floor((x.length - 1) / rate);
+        const x = src.samples;
+        let len = Math.floor((x.length - 1) / rate);
+        let cut = false;
+        if (src.mono) {
+          // Until the row's next hit (round the loop for the last one).
+          const next = h + 1 < hits.length ? times[hits[h + 1]] : loopLen + times[hits[0]];
+          const room = Math.round((next - times[si]) * sampleRate);
+          if (room < len) { len = room; cut = true; }
+        }
         for (let k = 0; k < len; k++) {
           const p = k * rate, i = Math.floor(p), f = p - i;
-          out[(start + k) % n] += (x[i] + (x[i + 1] - x[i]) * f) * t.gain;
+          const fade = cut && k >= len - fadeLen ? (len - k) / fadeLen : 1;
+          out[(start + k) % n] += (x[i] + (x[i + 1] - x[i]) * f) * t.gain * fade;
         }
       });
     }

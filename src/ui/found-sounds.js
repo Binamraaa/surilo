@@ -12,12 +12,13 @@
 
 import {
   trimSound, levelSound, soundPitch, padNotes, applyRecipe, randomRecipe, pickStep, MUTATIONS,
-  describeRecipe, autoTags, parseTags, groupByDay, defaultSoundName, MAX_SECONDS,
+  describeRecipe, autoTags, parseTags, groupByDay, defaultSoundName, MAX_SECONDS, voiceFromHum,
 } from '../core/found.js';
 import {
   BAR, BARS, SLOTS, DRUMS, clampBpm, clampGain, isDrum, toggleStep, setStep, clearTrack, copyBar, setBars,
-  loopSteps, hasHits, drumKit, renderLoop, saveMachine, restoreMachine,
+  loopSteps, hasHits, drumKit, renderLoop, saveMachine, restoreMachine, tuneSteps,
 } from '../core/machine.js';
+import { quantize, steadyTempo } from '../core/rhythm.js';
 import { midiToName } from '../core/notes.js';
 import { keyName, keyUsesFlats } from '../core/theory.js';
 import { encodeWav, decodeWav } from '../core/wav.js';
@@ -76,7 +77,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (!t) return null;
     if (isDrum(t)) return kitSource(t.drum);
     const s = slots[t.slot];
-    return s ? { samples: s.sound, sampleRate: s.sampleRate, home: s.pitch.midi } : null;
+    return s ? { samples: s.sound, sampleRate: s.sampleRate, home: s.pitch.midi, mono: !!s.mono } : null;
   };
   const player = createMachinePlayer(getCtx, { getMachine: () => m, sourceFor, onStep: showPlayhead });
   const trackOfSlot = (i) => m.tracks.findIndex((t) => !isDrum(t) && t.slot === i);
@@ -126,6 +127,17 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
       <div class="fs-acts">
         <button type="button" id="pm-save-loop">Save loop as file</button>
         <button type="button" id="pm-clear-all">Clear all</button>
+      </div>
+    </section>
+
+    <section class="panel" id="hl" aria-labelledby="hl-h">
+      <div class="panel-head">
+        <h2 id="hl-h">Your hum in the loop</h2>
+      </div>
+      <p class="hint" id="hl-hint"></p>
+      <div class="fs-acts hl-acts">
+        <label class="fs-key">Play it with <select id="hl-with"></select></label>
+        <button type="button" class="primary" id="hl-add">Put my tune in the loop</button>
       </div>
     </section>
 
@@ -336,6 +348,98 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
 
   function flash(b) { b.classList.add('hit'); setTimeout(() => b.classList.remove('hit'), 140); }
 
+  // ---------- Your hum in the loop ----------
+  // Your own tune onto one sound row, note for note as written on the Notes tab, played by
+  // your humming voice (one note of the recording, re-pitched) or a sound you caught.
+
+  /** The loop's tempo in quarter-note BPM for the hum's beat (6/8 counts dotted quarters). */
+  const humBpm = (tempo) => clampBpm(tempo.sig === '6/8' ? tempo.bpm * 1.5 : tempo.bpm);
+  let hlSure = false, hlTimer = 0;
+
+  function drawHumLoop() {
+    const h = getTune()?.hum;
+    const has = !!h?.notes?.length;
+    const box = $('hl-with'), was = box.value;
+    const opts = [];
+    if (has && h.recording?.samples?.length) opts.push(['voice', 'My humming voice']);
+    slots.forEach((s, i) => { if (s && !s.fromHum) opts.push([String(i), `Sound ${i + 1}: ${s.name}`]); });
+    box.innerHTML = opts.map(([v, label]) => `<option value="${v}">${esc(label)}</option>`).join('');
+    if (opts.some(([v]) => v === was)) box.value = was;
+    box.disabled = !has || !opts.length;
+    $('hl-add').disabled = !has || !opts.length;
+    if (!hlSure) $('hl-add').textContent = 'Put my tune in the loop';
+    const n = has ? h.notes.length : 0;
+    $('hl-hint').textContent = !has
+      ? 'Hum a tune on the Hum tab first. Then it can go into the loop here, played by your own humming voice or by a sound you caught.'
+      : !opts.length
+        ? 'Catch a sound below to play your tune with (this hum has no recording to take your voice from).'
+        : `Your ${n} note${n === 1 ? '' : 's'} go onto one sound row, each on the sixteenth it starts on, as written on the Notes tab${
+          h.rhythm && h.tempo ? `, at your hum's tempo (${humBpm(h.tempo)} BPM).`
+            : `. Your hum has no beat, so they're placed at the loop's tempo (${m.bpm} BPM). For a tidier rhythm, use Set tempo… on the Notes tab first.`}`;
+  }
+
+  function putTune() {
+    const h = getTune()?.hum;
+    if (!h?.notes?.length) return;
+    const choice = $('hl-with').value;
+    // The notes as written: with a beat, exactly as the Notes tab writes them; without one,
+    // snapped the same way at the loop's tempo. Only the note starts go in (a loop row holds hits).
+    let written, barLen = BAR, bpm = null;
+    if (h.rhythm && h.tempo) {
+      written = h.rhythm.notes.map((q, i) => ({ midi: h.notes[i].midi, e: q.e }));
+      barLen = h.rhythm.barLen;
+      bpm = humBpm(h.tempo);
+    } else {
+      const r = quantize(h.notes, steadyTempo({ bpm: m.bpm, origin: h.notes[0].start }));
+      written = r.notes.map((q, i) => ({ midi: h.notes[i].midi, e: q.e }));
+    }
+    const tune = tuneSteps(written, { barLen });
+
+    // Which row: the voice gets a slot of its own (the one it had before, or a free one).
+    let slot;
+    if (choice === 'voice') {
+      slot = slots.findIndex((s) => s?.fromHum);
+      if (slot < 0) slot = slots.findIndex((s) => !s);
+      if (slot < 0) { say('All four sound rows are full. Take a sound out of the machine first (in Your sound, below).', true); return; }
+    } else slot = Number(choice);
+    const ti = trackOfSlot(slot), t = m.tracks[ti];
+    if (!t || (choice !== 'voice' && !slots[slot])) return;
+
+    // Hits already on that row are yours too: ask once before writing over them.
+    if (t.steps.some((v) => v != null) && !hlSure) {
+      hlSure = true;
+      $('hl-add').textContent = `Replace the hits on ${rowName(t)}?`;
+      clearTimeout(hlTimer);
+      hlTimer = setTimeout(() => { hlSure = false; $('hl-add').textContent = 'Put my tune in the loop'; }, 4000);
+      return;
+    }
+    hlSure = false; clearTimeout(hlTimer);
+
+    if (choice === 'voice') {
+      const v = voiceFromHum(h.recording.samples, h.recording.sampleRate, h.notes);
+      if (!v) { say('Couldn’t find a clear, steady note in your hum to make a voice from. Try a sound you caught instead.', true); return; }
+      const root = Math.round(v.home);
+      slots[slot] = {
+        original: v.samples, sound: v.samples, sampleRate: h.recording.sampleRate, recipe: [], undo: [],
+        pitch: { midi: v.home, root, cents: Math.round((v.home - root) * 100), pitched: true, clarity: 1 },
+        id: null, name: 'My hum', tags: ['hum'], kept: false, mono: true, fromHum: true,
+      };
+    }
+    // A loop at least as long as the tune; a shorter tune repeats to fill it, like any loop.
+    if (bpm) m.bpm = bpm;
+    const bars = Math.max(loopSteps(m) / BAR, tune.bars);
+    setBars(m, bars);
+    t.steps = tune.steps.map((v, i) => (i < bars * BAR ? tune.steps[i % (tune.bars * BAR)] : null));
+    soundSel = slot; sel = ti; page = 0;
+    remember();
+    drawAll();
+    if (!player.playing) togglePlay();
+    const notesIn = written.length - tune.dropped;
+    say(`Your tune is on row ${rowName(t)}: ${notesIn} note${notesIn === 1 ? '' : 's'} over ${tune.bars} bar${tune.bars === 1 ? '' : 's'}${
+      bpm ? ` at ${m.bpm} BPM` : ''}.${tune.dropped ? ` The last ${tune.dropped} didn’t fit in 4 bars.` : ''}${
+      choice === 'voice' ? ' Keep it in your diary (Your sound, below) to have your voice here next time.' : ''}`);
+  }
+
   // ---------- Catching ----------
 
   async function startCatch() {
@@ -404,7 +508,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   function slotFrom(original, sampleRate, meta) {
     const recipe = meta.recipe || [];
     const sound = recipe.length ? applyRecipe(original, sampleRate, recipe) : levelSound(original);
-    return { original, sound, sampleRate, recipe, undo: [], pitch: soundPitch(sound, sampleRate), id: meta.id || null, name: meta.name || defaultSoundName(), tags: meta.tags || [], kept: !!meta.id };
+    return { original, sound, sampleRate, recipe, undo: [], pitch: soundPitch(sound, sampleRate), id: meta.id || null, name: meta.name || defaultSoundName(), tags: meta.tags || [], kept: !!meta.id, mono: !!meta.mono };
   }
 
   function loadSaved(original, sampleRate, meta) {
@@ -471,7 +575,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     }
   }
 
-  function drawAll() { drawMachine(); drawPads(); drawSound(); drawDiary(); }
+  function drawAll() { drawMachine(); drawHumLoop(); drawPads(); drawSound(); drawDiary(); }
 
   function mutate(recipe) {
     const s = cur();
@@ -503,6 +607,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const record = {
       id: uid(), name, createdAt: new Date().toISOString(), tags, root: s.pitch.root, pitched: s.pitch.pitched,
       recipe: s.recipe, seconds: Math.round((s.sound.length / s.sampleRate) * 100) / 100, sampleRate: s.sampleRate,
+      mono: !!s.mono, // your humming voice plays one note at a time
     };
     try {
       await addSound(record, encodeWav(s.original, s.sampleRate), encodeWav(s.sound, s.sampleRate));
@@ -631,6 +736,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     remember(); drawMachine();
   });
   $('pm-save-loop').addEventListener('click', saveLoop);
+  $('hl-add').addEventListener('click', putTune);
 
   // Pads sound on pointerdown (no tap delay on phones); several can ring at once.
   const padDown = (e) => {
@@ -721,7 +827,15 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
       if (!x) return;
       try { const s = await fromDiary(x.id, x.recipe); if (s) { slots[i] = s; changed = true; } } catch { /* gone or unreadable */ }
     }));
-    if (changed) drawAll();
+    // A sound that didn't come back (never kept, or deleted from the diary) leaves its row
+    // empty: its hits go too, or they'd count in the loop and play whatever is caught next.
+    let orphaned = false;
+    slots.forEach((s, i) => {
+      const ti = trackOfSlot(i);
+      if (!s && m.tracks[ti].steps.some((v) => v != null)) { clearTrack(m, ti); orphaned = true; }
+    });
+    if (orphaned) remember();
+    if (changed || orphaned) drawAll();
   }
 
   drawAll();
@@ -730,7 +844,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
 
   return {
     /** The section was opened: the hum's key or tune may have changed since. */
-    show() { drawPads(); drawSound(); drawSteps(); },
+    show() { drawHumLoop(); drawPads(); drawSound(); drawSteps(); },
     /** The section was left: stop catching and playing. */
     hide() { if (mic) stopCatch(); sampler.stop(); if (player.playing) { player.stop(); recording = false; drawMachine(); } },
     get busy() { return !!mic; },

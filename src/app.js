@@ -1073,9 +1073,19 @@ let found = null; // the Sounds section (ui/found-sounds.js): self-contained, it
 
 /** Your hum as the Sounds section plays it: the key, the notes as written, the chords. */
 function tuneForSounds() {
-  if (!state.notes.length) return { key: state.home || null, notes: [], progression: null };
+  if (!state.notes.length) return { key: state.home || null, notes: [], progression: null, hum: null };
   const p = playable(state.progression);
-  return { key: state.home || null, notes: p.notes, progression: p.progression };
+  // For "Your hum in the loop": the notes in hum seconds with the pitch actually sung (raw,
+  // moved with the octave buttons like the notes), the written rhythm if there's a beat,
+  // and the recording to take the voice from.
+  const shift = state.octave * 12;
+  const hum = {
+    notes: state.notes.map((n) => ({ midi: n.midi, pitch: Number.isFinite(n.pitch) ? n.pitch + shift : null, start: n.start, end: n.end })),
+    rhythm: state.rhythm,
+    tempo: state.tempo ? { bpm: state.tempo.bpm, sig: state.tempo.sig } : null,
+    recording: state.recording,
+  };
+  return { key: state.home || null, notes: p.notes, progression: p.progression, hum };
 }
 let saveTimer = 0;
 let savedJson = ''; // what's stored for the open hum, to skip saves that change nothing

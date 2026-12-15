@@ -97,3 +97,25 @@ test('found: diary helpers', () => {
   assert.deepEqual(g[0].items.map((e) => e.id), [3, 2]);
   assert.match(defaultSoundName(new Date(2026, 11, 14, 9, 5)), /^Sound, 14 Dec 09:05$/);
 });
+
+test('found: your humming voice is one settled note of the hum, with the pitch you sang as its home', async () => {
+  const { voiceFromHum, VOICE_SECONDS } = await import('../src/core/found.js');
+  const { synthHum } = await import('../src/core/demo.js');
+  const { analyseBuffer } = await import('../src/core/pitch.js');
+  const { transcribe } = await import('../src/core/intent.js');
+  // Quarters around a long note: the long, steady one is the voice.
+  const h = synthHum([[60, 1], [62, 1], [64, 3], [62, 1]], { bpm: 100 });
+  const { notes } = transcribe(analyseBuffer(h.samples, h.sampleRate));
+  const v = voiceFromHum(h.samples, h.sampleRate, notes);
+  assert.ok(v, 'a voice is found');
+  assert.equal(v.note.midi, notes[2].midi, 'the long note');
+  assert.ok(Math.abs(v.home - notes[2].pitch) < 1e-9, 'home = the pitch actually sung');
+  assert.ok(v.samples.length <= Math.round((VOICE_SECONDS + 0.05) * h.sampleRate));
+  assert.ok(v.samples.length >= 0.5 * h.sampleRate);
+  // It sounds the note: the hum tracker hears the same pitch in the cut.
+  assert.ok(Math.abs(soundPitch(v.samples, h.sampleRate).midi - v.home) < 0.5);
+  // Nothing usable: notes too short, or written far from what was sung (edited by hand), or no audio.
+  assert.equal(voiceFromHum(h.samples, h.sampleRate, notes.map((n) => ({ ...n, end: n.start + 0.1 }))), null);
+  assert.equal(voiceFromHum(h.samples, h.sampleRate, notes.map((n) => ({ ...n, midi: n.midi + 2 }))), null);
+  assert.equal(voiceFromHum(h.samples, h.sampleRate, notes.map((n) => ({ ...n, pitch: null }))), null);
+});

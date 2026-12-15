@@ -214,6 +214,30 @@ export function brightness(samples, sampleRate) {
   return Math.min(1000, Math.max(65, hz / 8));
 }
 
+/**
+ * Your humming voice as an instrument: one note cut from the hum's recording, whose home
+ * is the pitch you actually sang (so played back at a written note it comes out in tune).
+ * The note chosen is the most settled one: long enough to hold a tone (0.25 s or more, and
+ * up to VOICE_SECONDS of it is used), sung close to the note it was read as, preferring the
+ * longest. `notes`: [{midi, pitch, start, end}] in the recording's seconds (pitch = the raw
+ * sung pitch, as `transcribe` gives it). Returns null if no note is usable.
+ * @returns {{samples: Float32Array, home: number, note: object} | null}
+ */
+export const VOICE_SECONDS = 1.2;
+export function voiceFromHum(samples, sampleRate, notes) {
+  const usable = notes.filter((n) => Number.isFinite(n.pitch) && n.end - n.start >= 0.25
+    && Math.abs(n.pitch - n.midi) < 0.5 && n.start >= 0 && n.end * sampleRate <= samples.length + 1);
+  if (!usable.length) return null;
+  // Longest first, but a note sung dead on its pitch beats a slightly longer wobbly one.
+  const score = (n) => Math.min(n.end - n.start, VOICE_SECONDS) - Math.abs(n.pitch - n.midi) * 0.5;
+  const note = usable.reduce((a, b) => (score(b) > score(a) ? b : a));
+  const from = Math.max(0, Math.round((note.start - 0.01) * sampleRate));
+  const to = Math.min(samples.length, Math.round(Math.min(note.end + 0.03, note.start + VOICE_SECONDS) * sampleRate));
+  const cut = samples.slice(from, to);
+  if (cut.length < sampleRate * 0.1) return null;
+  return { samples: fade(levelSound(cut), sampleRate, { inMs: 5, outMs: 60 }), home: note.pitch, note };
+}
+
 /** How fast to play the sound so its home note `root` comes out as `midi`. */
 export const rateFor = (root, midi) => 2 ** ((midi - root) / 12);
 
