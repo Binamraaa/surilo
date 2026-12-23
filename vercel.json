@@ -2,5 +2,21 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
   "buildCommand": "echo 'No build step: the repo root is the site'",
-  "outputDirectory": "."
+  "outputDirectory": ".",
+  "redirects": [
+    {
+      "source": "/",
+      "has": [{ "type": "host", "value": "surilo.vercel.app" }],
+      "missing": [{ "type": "query", "key": "old" }],
+      "destination": "https://surilo.binamrabhusal.com.np/",
+      "permanent": false
+    },
+    {
+      "source": "/index.html",
+      "has": [{ "type": "host", "value": "surilo.vercel.app" }],
+      "missing": [{ "type": "query", "key": "old" }],
+      "destination": "https://surilo.binamrabhusal.com.np/",
+      "permanent": false
+    }
+  ]
 }
