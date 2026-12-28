@@ -266,7 +266,7 @@ export function saveMachine(m, slots = []) {
     // copies of the app read too.
     v: sigOf(m) === DEFAULT_SIG ? 2 : 3, sig: sigOf(m), bpm: m.bpm, swing: m.swing, bars: m.bars,
     tracks: m.tracks.map((t) => ({ steps: t.steps, mute: t.mute, gain: t.gain, ...(t.tail.flat().some((v) => v != null) ? { tail: t.tail } : {}) })),
-    slots: slots.map((s) => (s?.id ? { id: s.id, recipe: s.recipe || [] } : null)),
+    slots: slots.map((s) => (s?.id ? { id: s.id, recipe: s.recipe || [], ...(s.blocks ? { blocks: s.blocks, ...(s.whole !== s.blocks ? { whole: s.whole } : {}) } : {}) } : null)),
   });
 }
 
@@ -295,7 +295,7 @@ export function restoreMachine(text) {
     if (s.v === 1) setBars(m, DEFAULT_BARS);
     slots = Array.from({ length: SLOTS }, (_, i) => {
       const x = s.slots?.[i];
-      return x && typeof x.id === 'string' ? { id: x.id, recipe: Array.isArray(x.recipe) ? x.recipe : [] } : null;
+      return x && typeof x.id === 'string' ? { id: x.id, recipe: Array.isArray(x.recipe) ? x.recipe : [], ...(Array.isArray(x.blocks) ? { blocks: x.blocks, ...(Array.isArray(x.whole) ? { whole: x.whole } : {}) } : {}) } : null;
     });
   } catch { /* keep the empty machine */ }
   return { machine: m, slots };

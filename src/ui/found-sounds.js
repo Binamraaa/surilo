@@ -16,14 +16,16 @@ import {
 } from '../core/found.js';
 import {
   BARS, SIGS, SLOTS, DRUMS, MIN_BPM, MAX_BPM, clampBpm, clampGain, isDrum, toggleStep, setStep, setTrack, clearTrack,
-  copyBar, setBars, setSig, awayHits, sigSteps, barSteps, loopBars, loopSteps, stepInfo, hasHits, drumKit, renderLoop, saveMachine, restoreMachine, tuneSteps, shiftTrack, trackRounds, fileLoops,
+  copyBar, setBars, setSig, awayHits, sigSteps, barSteps, loopBars, loopSteps, stepInfo, hasHits, drumKit, renderLoop, saveMachine, restoreMachine, tuneSteps, stepSeconds, shiftTrack, trackRounds, fileLoops,
 } from '../core/machine.js';
+import { splitTake, renderBlocks, blockSound, blockStart, blockEnd, blockMidi, retune, moveBlock, trimBlock, removeBlock, cleanBlocks, MAX_SEMIS } from '../core/blocks.js';
 import { quantize, steadyTempo } from '../core/rhythm.js';
 import { midiToName } from '../core/notes.js';
 import { keyName, keyUsesFlats } from '../core/theory.js';
 import { encodeWav, decodeWav } from '../core/wav.js';
 import { startMic, decodeFile } from '../audio/mic.js';
 import { createSampler } from '../audio/sampler.js';
+import { createRoll } from './roll.js';
 import { createMachinePlayer } from '../audio/machine-player.js';
 import { listSounds, addSound, getSound, deleteSound, soundsAvailable, updateSound } from './sound-store.js';
 
@@ -67,7 +69,8 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   let saved = { machine: null, slots: [] };
   try { saved = restoreMachine(localStorage.getItem(STORE)); } catch { saved = restoreMachine(null); }
   const m = saved.machine;
-  /** The four sound slots: {original, sound, sampleRate, recipe, undo, pitch, id, name, tags, kept, take} or null. */
+  /** The four sound slots: {original, sound, sampleRate, recipe, undo, pitch, id, name, tags, kept, take, blocks} or null.
+   *  A take split into notes also has blocks (core/blocks.js), whole (the blocks as first found) and note (the chosen one's id). */
   const slots = Array(SLOTS).fill(null);
   let sel = 0;              // selected row of the machine (0–3 drums, 4–7 sounds)
   let soundSel = 0;         // the sound slot the pads and the "Your sound" panel work on
@@ -86,7 +89,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (!t) return null;
     if (isDrum(t)) return kitSource(t.drum);
     const s = slots[t.slot];
-    return s ? { samples: s.sound, sampleRate: s.sampleRate, home: s.pitch.midi, mono: !!s.mono, take: !!s.take } : null;
+    return s ? { samples: s.sound, sampleRate: s.sampleRate, home: s.pitch.midi, mono: !!s.mono, take: !!s.take, base: s.original } : null;
   };
   const secondsOf = (s) => s.sound.length / s.sampleRate;
   const roundsNow = () => m.tracks.map((_, ti) => trackRounds(m, ti, sourceFor(ti)));
@@ -186,6 +189,30 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
       <div id="fs-loaded" hidden>
         <canvas class="fs-wave" id="fs-wave" height="80" aria-hidden="true"></canvas>
         <p class="fs-note" id="fs-note"></p>
+        <div id="nb" hidden>
+          <h3 class="fs-sub">Notes in your hum</h3>
+          <button type="button" class="primary" id="nb-split">Split into notes</button>
+          <p class="hint" id="nb-hint"></p>
+          <div id="nb-edit" hidden>
+            <div id="nb-roll"></div>
+            <div class="nb-bar" role="group" aria-label="Change the chosen note">
+              <button type="button" id="nb-up">▲ Higher</button>
+              <button type="button" id="nb-down">▼ Lower</button>
+              <button type="button" id="nb-left">◀ Earlier</button>
+              <button type="button" id="nb-right">Later ▶</button>
+              <button type="button" id="nb-delete" class="danger">Delete note</button>
+            </div>
+            <div class="fs-acts nb-more">
+              <button type="button" id="nb-undo">↶ Undo</button>
+              <button type="button" id="nb-back">Put all notes back</button>
+              <label class="fs-check"><input type="checkbox" id="nb-snap" checked> Snap to squares</label>
+              <div class="zoom" role="group" aria-label="Zoom">
+                <button type="button" class="tool" id="nb-zoom-out" aria-label="Zoom out">−</button>
+                <button type="button" class="tool" id="nb-zoom-in" aria-label="Zoom in">+</button>
+              </div>
+            </div>
+          </div>
+        </div>
         <h3 class="fs-sub">Mutate it</h3>
         <div class="fs-acts">
           <button type="button" class="primary" id="fs-dice">🎲 Surprise me</button>
@@ -265,6 +292,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     $('pm-clear-row').disabled = !t.steps.slice(0, loopSteps(m)).some((s) => s != null) && !awayHits(m, sel);
     if (document.activeElement !== $('pm-vol')) $('pm-vol').value = Math.round(t.gain * 100);
     drawRowHint();
+    if (cur()?.blocks) drawNotes();                // its squares count from the take's place in the loop
     $('pm-save-loop').disabled = !hasHits(m);
     $('pm-clear-all').disabled = !hasHits(m) && !away;
   }
@@ -587,14 +615,24 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     hear();
   }
 
+  /** A slot's sound: the recording, with its notes as they were changed, then the mutations. */
+  function build({ original, sampleRate, recipe, take, blocks }) {
+    const base = blocks ? renderBlocks(original, sampleRate, blocks) : original;
+    if (recipe.length) return applyRecipe(base, sampleRate, recipe, { take });
+    return take ? base : levelSound(base);
+  }
+
   function slotFrom(original, sampleRate, meta) {
     const recipe = meta.recipe || [];
     const take = !!meta.take;                          // sounds kept before takes existed stay one-shots
-    const sound = recipe.length ? applyRecipe(original, sampleRate, recipe, { take }) : levelSound(original);
+    const seconds = original.length / sampleRate;
+    const blocks = take ? cleanBlocks(meta.blocks, seconds) : null;
+    const whole = blocks && (cleanBlocks(meta.whole, seconds) || blocks);
+    const sound = build({ original, sampleRate, recipe, take, blocks });
     // A take's home is the one it was kept with: read again, it could land on the note next door.
     const pitch = !take ? soundPitch(sound, sampleRate)
       : Number.isFinite(meta.root) ? { midi: meta.root, root: meta.root, cents: 0, pitched: !!meta.pitched, clarity: 1 } : takePitch(original, sampleRate);
-    return { original, sound, sampleRate, recipe, undo: [], pitch, take, id: meta.id || null, name: meta.name || defaultSoundName(), tags: meta.tags || [], kept: !!meta.id, mono: !!meta.mono };
+    return { original, sound, sampleRate, recipe, undo: [], pitch, take, blocks, whole, id: meta.id || null, name: meta.name || defaultSoundName(), tags: meta.tags || [], kept: !!meta.id, mono: !!meta.mono };
   }
 
   function loadSaved(original, sampleRate, meta) {
@@ -608,7 +646,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (!s.take) s.pitch = soundPitch(samples, s.sampleRate);
     remember();
     drawAll();
-    hear();
+    if (!s.take || !player.playing) hear();       // a take in the loop carries on with the change
   }
 
   // ---------- Your sound ----------
@@ -625,14 +663,15 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     drawWave();
     const p = s.pitch, secs = secondsOf(s);
     $('fs-note').innerHTML = s.take
-      ? `Your whole take${s.recipe.length ? '' : ', as you made it'} · ${secs.toFixed(1)} s`
+      ? `Your whole take${s.recipe.length || changedNotes(s) ? '' : ', as you made it'} · ${secs.toFixed(1)} s`
       : p.pitched
       ? `Sounds like <b>${esc(noteName(p.root))}</b>${Math.abs(p.cents) >= 10 ? ` <span class="hint">(${p.cents > 0 ? '+' : ''}${p.cents}¢)</span>` : ''} · ${secs.toFixed(1)} s`
       : `No clear note: its brightness sets its pitch · ${secs.toFixed(1)} s`;
     $('fs-muts').innerHTML = Object.entries(MUTATIONS).map(([op, mu]) => `<button type="button" class="fs-mut" data-op="${op}">${esc(mu.label)}</button>`).join('');
-    $('fs-recipe').textContent = describeRecipe(s.recipe);
+    $('fs-recipe').textContent = changedNotes(s) ? (s.recipe.length ? `Notes changed. ${describeRecipe(s.recipe)}` : 'Notes changed') : describeRecipe(s.recipe);
     $('fs-undo').disabled = !s.undo.length;
-    $('fs-reset').disabled = !s.recipe.length;
+    $('fs-reset').disabled = !s.recipe.length && !changedNotes(s);
+    drawNotes();
     if (document.activeElement !== $('fs-name')) $('fs-name').value = s.name;
     if (document.activeElement !== $('fs-tags')) $('fs-tags').value = s.tags.join(', ');
     $('fs-save').textContent = s.kept ? 'Kept ✓' : 'Keep it';
@@ -644,12 +683,142 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     $('fs-tune-hint').textContent = has ? 'Your hummed tune and its chords, played with this sound.' : 'Hum a tune on the Hum tab first, then play it with this sound.';
   }
 
-  /** Play the chosen sound as it is now. */
-  function hear() {
+  // ---------- Notes in your hum ----------
+  // A take split into note blocks on the same piano roll as the Notes tab. Every edit rebuilds
+  // the take's sound from the recording, so the loop, the pads and the saved file just play it.
+
+  const changedNotes = (s) => !!s.blocks && s.blocks !== s.whole && JSON.stringify(s.blocks) !== JSON.stringify(s.whole);
+  /** The chosen note (each sound remembers its own, by id). */
+  const chosen = () => { const s = cur(); return s?.blocks?.find((b) => b.id === s.note) || null; };
+  const inOrder = (s) => [...s.blocks].sort((a, b) => blockStart(a) - blockStart(b));
+
+  const roll = createRoll($('nb-roll'), {
+    onSelect: (i) => { const s = cur(); if (s?.blocks) { s.note = i == null ? null : inOrder(s)[i]?.id ?? null; drawNotes(); } },
+    onEdit: noteEdit,
+    // Dragging up and down plays the note itself, bent to where it would land.
+    onPreview: (midi) => { const s = cur(), b = heardBlock || chosen(); if (s && b) hear(blockSound(s.original, s.sampleRate, b, midi - b.midi)); },
+  });
+  let heardBlock = null;                // the note under the finger, for onPreview
+  $('nb-roll').addEventListener('pointerdown', (e) => {
+    const bar = e.target.closest?.('.note'), s = cur();
+    if (bar && s?.blocks) heardBlock = inOrder(s)[Number(bar.dataset.i)] || null;
+  }, true);
+  $('nb-roll').addEventListener('keydown', () => { heardBlock = null; }, true);
+
+  function split() {
+    const s = cur();
+    if (!s?.take || s.blocks) return;
+    say('Finding the notes in your hum…');
+    $('nb-split').disabled = true;
+    setTimeout(() => {                   // let the message show first: a long hum takes a moment
+      $('nb-split').disabled = false;
+      const blocks = splitTake(s.original, s.sampleRate);
+      if (cur() !== s) return;
+      if (!blocks.length) { say('Couldn’t find separate notes in this take. Humming on “doo” or “mmm”, one note at a time, works best.', true); return; }
+      s.blocks = s.whole = blocks; s.note = null;
+      remember(); drawSound();
+      say(`Found ${plural(blocks.length, 'note')}. Tap one to hear it, then drag it, or use the buttons.`);
+    }, 30);
+  }
+
+  /** The sound after its notes changed. The loop carries on with it; nothing starts over. */
+  function editedNotes(s) {
+    if (hearing) sampler.stop();
+    s.sound = build(s);
+    remember();
+    drawMachine(); drawSound();
+  }
+
+  function editNotes(blocks) {
+    const s = cur();
+    remind(s);
+    s.blocks = blocks;
+    s.kept = false; s.renameOnly = false;
+    editedNotes(s);
+  }
+
+  /** An edit from the roll (`i` = which note, in time order) or from the buttons (the chosen note). */
+  function noteEdit({ type, i = null, semis = 0, dStart = 0, dEnd = 0 }) {
+    const s = cur();
+    if (!s?.blocks) return;
+    if (type === 'undo') { undo(); return; }
+    if (type === 'add') { say('Only notes you hummed can go here. To add one, catch a new hum.'); return; }
+    const b = i == null ? chosen() : inOrder(s)[i];
+    if (!b) return;
+    s.note = b.id;
+    let next;
+    if (type === 'transpose') next = retune(s.blocks, b.id, semis);
+    else if (type === 'delete') next = removeBlock(s.blocks, b.id);
+    else if (type === 'reshape' && dStart && dStart === dEnd) next = moveBlock(s.blocks, b.id, dStart);
+    else if (type === 'reshape') next = trimBlock(s.blocks, b.id, { dStart, dEnd }, s.whole);
+    else return;
+    const now = next.find((x) => x.id === b.id);
+    if (next === s.blocks) { say('That’s the only note left. Take the sound out of the machine instead.', true); return; }
+    if (now && ['at', 'from', 'to', 'on', 'off', 'semis'].every((k) => now[k] === b[k])) {
+      if (type === 'transpose') say(`That’s as far as a note bends: ${MAX_SEMIS} semitones.`);
+      else if (type === 'reshape' && dStart !== dEnd) say('A note can’t get longer than you hummed it.');
+      drawNotes();
+      return;
+    }
+    if (type === 'delete') s.note = null;
+    editNotes(next);
+    if (type === 'transpose' && !player.playing) hear(blockSound(s.original, s.sampleRate, now));
+  }
+
+  // The squares of the loop, counted from where the take starts in it.
+  const square = () => stepSeconds(m.bpm);
+  const toSquare = (t) => Math.max(0, Math.round(t / square()) * square());
+
+  /** Earlier / Later: to the next square that way, or by a hundredth of a second with Snap off. */
+  function nudge(dir) {
+    const b = chosen();
+    if (!b) return;
+    const at = blockStart(b), d = square();
+    const to = $('nb-snap').checked ? (dir > 0 ? Math.floor(at / d + 1.001) : Math.ceil(at / d - 1.001)) * d : at + dir * 0.01;
+    const dt = Math.max(0, to) - at;
+    if (dt) noteEdit({ type: 'reshape', dStart: dt, dEnd: dt });
+  }
+
+  function squareLines(seconds) {
+    const t = m.tracks[trackOfSlot(soundSel)], bar = barSteps(m), d = square();
+    const first = Math.max(0, t.steps.slice(0, loopSteps(m)).findIndex((v) => v != null));
+    return Array.from({ length: Math.ceil(seconds / d) + 1 }, (_, i) => {
+      const k = (first + i) % loopSteps(m), { sub } = stepInfo(m.sig, k % bar);
+      return { t: i * d, kind: k % bar === 0 ? 'bar' : sub === 1 ? 'beat' : 'step', label: k % bar === 0 ? String(k / bar + 1) : '' };
+    });
+  }
+
+  function drawNotes() {
+    const s = cur();
+    $('nb').hidden = !s?.take;
+    if (!s?.take) return;
+    $('nb-split').hidden = !!s.blocks;
+    $('nb-edit').hidden = !s.blocks;
+    if (!s.blocks) { $('nb-hint').textContent = 'See each note you hummed as a block. Move it, change its pitch or delete it, still in your own voice.'; return; }
+    const list = inOrder(s), b = chosen();
+    const notes = list.map((x) => ({ id: x.id, midi: blockMidi(x), start: blockStart(x), end: blockEnd(x), edited: x.semis !== 0 }));
+    const end = Math.max(...notes.map((n) => n.end));
+    // Its own frames would show the hum as sung, not as edited: only their length and range are used.
+    s.rollFrames ||= s.whole.flatMap((x) => [{ t: x.on, midi: x.midi }, { t: x.off, midi: null }]);
+    roll.render({
+      notes, frames: s.rollFrames, selected: b ? list.indexOf(b) : null, flats: activeKey() ? keyUsesFlats(activeKey()) : false,
+      beatLines: squareLines(end + 1), snap: $('nb-snap').checked ? toSquare : null,
+    });
+    $('nb-hint').textContent = b
+      ? `${noteName(blockMidi(b))}${b.semis ? `, you hummed ${noteName(b.midi)}` : ', as you hummed it'}.`
+      : 'Tap a note to hear it. Drag it up or down for pitch, sideways to move it.';
+    for (const id of ['nb-up', 'nb-down', 'nb-left', 'nb-right']) $(id).disabled = !b;
+    $('nb-delete').disabled = !b || s.blocks.length < 2;
+    $('nb-undo').disabled = !s.undo.length;
+    $('nb-back').disabled = !changedNotes(s);
+  }
+
+  /** Play the chosen sound as it is now, or `one` note of it. */
+  function hear(one = null) {
     const s = cur();
     if (!s) return;
-    player.hush();
-    sampler.load(s.sound, s.sampleRate, s.pitch.midi);
+    if (!one || !player.playing) player.hush();   // one note can be heard over the loop
+    sampler.load(one || s.sound, s.sampleRate, s.pitch.midi);
     hearing = true;
     $('fs-hear').textContent = '■ Stop';
     sampler.playRaw({ onEnd: () => { hearing = false; $('fs-hear').textContent = '▶ Hear it'; } });
@@ -681,19 +850,23 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (!s) return;
     // Made from the original with the whole recipe, as Undo and the diary rebuild it, so the
     // sound you keep is exactly the one you heard (not one levelled and faded between steps).
-    const next = applyRecipe(s.original, s.sampleRate, [...s.recipe, ...recipe], { take: s.take });
+    const next = build({ ...s, recipe: [...s.recipe, ...recipe] });
     if (next.length < s.sampleRate * 0.02) { say('That mutation left almost nothing. Try another.', true); return; }
-    s.undo.push(s.recipe);
+    remind(s);
     s.recipe = [...s.recipe, ...recipe];
     s.kept = false; s.renameOnly = false;
     setSound(next);
   }
 
-  function setRecipe(recipe) {
+  /** Undo steps hold the mutations and the notes, whichever of them changed. */
+  const remind = (s) => s.undo.push({ recipe: s.recipe, blocks: s.blocks });
+
+  function setTo({ recipe, blocks }) {
     const s = cur();
-    s.recipe = recipe;
+    const notesOnly = recipe === s.recipe;
+    s.recipe = recipe; s.blocks = blocks;
     s.kept = false; s.renameOnly = false;
-    setSound(recipe.length ? applyRecipe(s.original, s.sampleRate, recipe, { take: s.take }) : levelSound(s.original));
+    if (notesOnly) editedNotes(s); else setSound(build(s));
   }
 
   const seed = () => (Math.random() * 2 ** 32) >>> 0;
@@ -721,11 +894,12 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
       recipe: s.recipe, seconds: Math.round((s.sound.length / s.sampleRate) * 100) / 100, sampleRate: s.sampleRate,
       mono: !!s.mono, // your humming voice plays one note at a time
       take: !!s.take, // a hummed phrase plays whole, as it was hummed
+      ...(s.blocks ? { blocks: s.blocks, whole: s.whole } : {}), // its notes, as they are now and as first found
     };
     try {
       const original = encodeWav(s.original, s.sampleRate);
       // Unmutated, both are the same recording: stored once (a 30 s take is about 3 MB).
-      await addSound(record, original, s.recipe.length || s.sound !== s.original ? encodeWav(s.sound, s.sampleRate) : original);
+      await addSound(record, original, s.sound !== s.original ? encodeWav(s.sound, s.sampleRate) : original);
       Object.assign(s, { id: record.id, name, tags, kept: true, renameOnly: false });
       say(`Kept ${name} in your sound diary. It comes back in the machine next time.`);
       remember();
@@ -742,7 +916,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const name = $('fs-name').value.trim() || s.name || defaultSoundName();
     const meta = { format: SOUND_FORMAT, version: 1, name, tags: parseTags($('fs-tags').value), recipe: s.recipe, root: s.pitch.root, pitched: s.pitch.pitched, take: !!s.take };
     // The file plays anywhere as the sound you hear; opening it in Surilo brings it back.
-    const bytes = s.recipe.length ? encodeWav(s.sound, s.sampleRate, { ...meta, recipe: [] }) : encodeWav(s.original, s.sampleRate, meta);
+    const bytes = s.recipe.length || changedNotes(s) ? encodeWav(s.sound, s.sampleRate, { ...meta, recipe: [] }) : encodeWav(s.original, s.sampleRate, meta);
     share(new File([bytes], `${slugOf(name)}.surilo-sound.wav`, { type: 'audio/wav' }));
   }
 
@@ -784,12 +958,12 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   }
 
   /** Read a diary sound into a slot record (without placing it). */
-  async function fromDiary(id, recipe = null) {
+  async function fromDiary(id, recipe = null, { blocks = null, whole = null } = {}) {
     const rec = await getSound(id);
     if (!rec) return null;
     const w = decodeWav(rec.original);
-    const slot = slotFrom(w.samples, w.sampleRate, { ...rec, recipe: recipe ?? rec.recipe });
-    if (recipe && JSON.stringify(recipe) !== JSON.stringify(rec.recipe || [])) slot.kept = false;
+    const slot = slotFrom(w.samples, w.sampleRate, { ...rec, recipe: recipe ?? rec.recipe, ...(recipe ? { blocks, whole } : {}) });
+    if (recipe && JSON.stringify([recipe, slot.blocks]) !== JSON.stringify([rec.recipe || [], rec.blocks || null])) slot.kept = false;
     return slot;
   }
 
@@ -812,7 +986,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (recording && !player.playing) togglePlay();
     drawMachine(); drawPads();
   });
-  const setTempo = (bpm) => { m.bpm = clampBpm(bpm); remember(); drawTempo(); drawRowHint(); drawHumLoop(); };
+  const setTempo = (bpm) => { m.bpm = clampBpm(bpm); remember(); drawTempo(); drawRowHint(); drawHumLoop(); drawNotes(); };
   // − / + move by 1; hold to keep going, faster the longer you hold (as on the Hum tab).
   function holdToRepeat(btn, delta) {
     let timer = 0, held = 0;
@@ -926,8 +1100,20 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   });
   $('fs-dice').addEventListener('click', () => mutate(randomRecipe(seed())));
   $('fs-muts').addEventListener('click', (e) => { const b = e.target.closest('.fs-mut'); if (b) mutate([pickStep(b.dataset.op, seed())]); });
-  $('fs-undo').addEventListener('click', () => { const s = cur(); if (s?.undo.length) setRecipe(s.undo.pop()); });
-  $('fs-reset').addEventListener('click', () => { const s = cur(); if (s) { s.undo.push(s.recipe); setRecipe([]); } });
+  const undo = () => { const s = cur(); if (s?.undo.length) setTo(s.undo.pop()); };
+  $('fs-undo').addEventListener('click', undo);
+  $('fs-reset').addEventListener('click', () => { const s = cur(); if (s) { remind(s); setTo({ recipe: [], blocks: s.blocks && s.whole }); } });
+  $('nb-split').addEventListener('click', split);
+  $('nb-undo').addEventListener('click', undo);
+  $('nb-back').addEventListener('click', () => { const s = cur(); if (s?.blocks) editNotes(s.whole); });
+  $('nb-snap').addEventListener('change', () => drawNotes());
+  $('nb-up').addEventListener('click', () => noteEdit({ type: 'transpose', semis: 1 }));
+  $('nb-down').addEventListener('click', () => noteEdit({ type: 'transpose', semis: -1 }));
+  $('nb-left').addEventListener('click', () => nudge(-1));
+  $('nb-right').addEventListener('click', () => nudge(1));
+  $('nb-delete').addEventListener('click', () => noteEdit({ type: 'delete' }));
+  $('nb-zoom-in').addEventListener('click', () => roll.zoom(1.4));
+  $('nb-zoom-out').addEventListener('click', () => roll.zoom(1 / 1.4));
   $('fs-save').addEventListener('click', keep);
   $('fs-file-save').addEventListener('click', saveFile);
   $('fs-remove').addEventListener('click', removeFromMachine);
@@ -952,8 +1138,9 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
       const rec = await getSound(id);
       if (!rec) return;
       const meta = { format: SOUND_FORMAT, version: 1, name: rec.name, tags: rec.tags, recipe: rec.recipe, root: rec.root, pitched: rec.pitched, take: !!rec.take };
-      const w = decodeWav(rec.recipe?.length ? rec.sound : rec.original);
-      share(new File([encodeWav(w.samples, w.sampleRate, rec.recipe?.length ? { ...meta, recipe: [] } : meta)], `${slugOf(rec.name)}.surilo-sound.wav`, { type: 'audio/wav' }));
+      const changed = rec.recipe?.length || rec.blocks;
+      const w = decodeWav(changed ? rec.sound : rec.original);
+      share(new File([encodeWav(w.samples, w.sampleRate, changed ? { ...meta, recipe: [] } : meta)], `${slugOf(rec.name)}.surilo-sound.wav`, { type: 'audio/wav' }));
     }
     if (b.dataset.act === 'delete') {
       if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Delete for good?'; return; }
@@ -986,7 +1173,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
       if (!x) return;
       // Only into a row that's still empty: a sound caught or opened while the diary was
       // loading is newer than the one remembered there.
-      try { const s = await fromDiary(x.id, x.recipe); if (s && !slots[i]) { slots[i] = s; changed = true; } } catch { /* gone or unreadable */ }
+      try { const s = await fromDiary(x.id, x.recipe, x); if (s && !slots[i]) { slots[i] = s; changed = true; } } catch { /* gone or unreadable */ }
     }));
     // A sound that didn't come back (never kept, or deleted from the diary) leaves its row
     // empty: its hits go too, or they'd count in the loop and play whatever is caught next.

@@ -134,7 +134,7 @@ function live(m, src, run) {
     createDynamicsCompressor: () => node({ context: ctx, threshold: {}, knee: {}, ratio: {}, attack: {}, release: {} }),
     createGain: () => node(),
     createBuffer: (_, length, sampleRate) => ({ length, sampleRate, copyToChannel() {} }),
-    createBufferSource: () => { const s = node({ playbackRate: param(1), start(t) { s.at = t; started.push(s); }, stop(t = 0) { s.stopAt = Math.min(s.stopAt ?? Infinity, t); } }); return s; },
+    createBufferSource: () => { const s = node({ playbackRate: param(1), start(t, into = 0) { s.at = t; s.into = into; started.push(s); }, stop(t = 0) { s.stopAt = Math.min(s.stopAt ?? Infinity, t); } }); return s; },
   };
   globalThis.setInterval = (f) => { tick = f; return 1; };
   globalThis.clearInterval = () => { tick = null; };
@@ -190,6 +190,29 @@ test('take, live: played in from a pad and recorded, it isn’t started over whe
     assert.equal(started.length, 1, 'still the one you played');
     to(8);
     assert.equal(started.length, 2);
+  });
+});
+
+test('take, live: edited while it plays, it carries on from the same moment', () => {
+  const m = newMachine();
+  m.bpm = 120;
+  setStep(m, ROW, 0, 60);
+  const src = { ...flat(12), base: {} };
+  live(m, src, ({ player, started, to }) => {
+    player.start(); to(5);
+    src.samples = flat(10).samples;                 // the same take, one note shorter
+    to(5.1);
+    assert.equal(started.length, 2);
+    const [was, now] = started;
+    assert.ok(was.stopAt < 5.2, 'the old version stops');
+    assert.ok(Math.abs(now.into - (now.at - was.at)) < 1e-6, 'the new one is at the same place');
+    to(15);
+    assert.equal(started.length, 2, 'and is let finish');
+    to(17);
+    assert.equal(started.length, 3, 'then starts again with the loop');
+    src.base = {}; src.samples = flat(3).samples;   // another sound in the row
+    to(17.2);
+    assert.equal(started.length, 3, 'waits for its next hit');
   });
 });
 

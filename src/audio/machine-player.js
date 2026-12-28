@@ -14,6 +14,7 @@ const AHEAD = 0.12, TICK = 25;
  * @param {object} o
  * @param {() => object} o.getMachine                      the machine (core/machine.js)
  * @param {(ti:number) => ({samples, sampleRate, home}|null)} o.sourceFor  what each track plays
+ *   (a take also has `base`, its recording: the same base with new samples is the same take, edited)
  * @param {(step:number|null) => void} o.onStep            the step being heard now (null when stopped)
  */
 export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = () => {} }) {
@@ -77,7 +78,7 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
     // as this one starts, as in the saved loop file (renderLoop).
     if (src.mono || src.take) {
       if (prev && !ringsOn) cut(prev, at);
-      lastOf.set(ti, { s, g, step, value, gain: t.gain, samples: src.samples, take: !!src.take, looped: step != null, end: at + src.samples.length / src.sampleRate / rate });
+      lastOf.set(ti, { s, g, step, value, gain: t.gain, samples: src.samples, base: src.base, take: !!src.take, looped: step != null, start: at, rate, end: at + src.samples.length / src.sampleRate / rate });
     }
     s.start(at);
     voices.add(s);
@@ -95,13 +96,33 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
     bar = now;
   }
 
+  /** The take `e` was edited while it plays: carry on from the same moment in the new version. */
+  function swap(c, ti, e, src) {
+    const at = Math.max(c.currentTime + 0.005, e.start), length = src.samples.length / src.sampleRate;
+    const into = (at - e.start) * e.rate;            // seconds into the take
+    cut(e, at);
+    if (into >= length) { lastOf.delete(ti); return; }
+    const s = c.createBufferSource(), g = c.createGain();
+    s.buffer = bufferFor(c, src);
+    s.playbackRate.value = e.rate;
+    g.gain.setValueAtTime(0, at);
+    g.gain.linearRampToValueAtTime(e.gain, at + MONO_FADE);
+    s.connect(g); g.connect(output(c));
+    s.start(at, into);
+    voices.add(s);
+    s.onended = () => { voices.delete(s); if (lastOf.get(ti)?.s === s) lastOf.delete(ti); };
+    lastOf.set(ti, { ...e, s, g, samples: src.samples, end: e.start + length / e.rate });
+  }
+
   /** A take can ring for many seconds: follow what happens to its row meanwhile. */
   function followTakes(c, m) {
     for (const [ti, e] of lastOf) {
       if (!e.take) continue;
       const t = m.tracks[ti];
       // Muted, its hit taken away, or another sound in the row: it stops now.
-      if ((e.looped && (t.mute || t.steps[e.step] == null)) || sourceFor(ti)?.samples !== e.samples) { cut(e, c.currentTime); lastOf.delete(ti); continue; }
+      const src = sourceFor(ti), gone = e.looped && (t.mute || t.steps[e.step] == null);
+      if (!gone && src?.take && src.base && src.base === e.base && src.samples !== e.samples) { swap(c, ti, e, src); continue; }
+      if (gone || src?.samples !== e.samples) { cut(e, c.currentTime); lastOf.delete(ti); continue; }
       if (t.gain !== e.gain) { e.gain = t.gain; e.g.gain.setTargetAtTime(t.gain, c.currentTime, 0.02); }
     }
   }

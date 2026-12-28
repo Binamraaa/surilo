@@ -140,3 +140,18 @@ body[data-view="sounds"] .player { display: none; }
 .pm-page.on.now { box-shadow: inset 0 -3px 0 var(--warm); }
 .pm-vol { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink-soft); }
 .pm-vol input { width: 110px; accent-color: var(--accent); }
+
+/* ---------- Notes in your hum ---------- */
+/* minmax(0, …): the piano roll scrolls inside the panel instead of widening the page. */
+#nb, #nb-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+#nb[hidden], #nb-edit[hidden] { display: none; }
+#nb-split { justify-self: start; }
+#nb-roll { min-width: 0; }
+.nb-bar { display: grid; grid-template-columns: repeat(5, auto); justify-content: start; gap: 8px; }
+.nb-more { align-items: center; }
+#nb .danger:not(:disabled) { color: var(--rec); border-color: var(--rec); }
+@media (max-width: 720px) {
+  .nb-bar { grid-template-columns: 1fr 1fr; justify-content: stretch; }
+  .nb-bar button { justify-content: center; min-height: 48px; }
+  .nb-bar .danger { grid-column: 1 / -1; }
+}
