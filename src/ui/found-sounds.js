@@ -341,6 +341,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const t = m.tracks[ti];
     if (!isDrum(t) && !slots[t.slot]) { say('This row has no sound yet. Catch one in “Your sound” below.', true); return; }
     toggleStep(m, ti, step, isDrum(t) ? 0 : homeNote(t));
+    if (hearing) sampler.stop();   // or a take still playing after you caught it would sound twice
     if (!player.playing) { if (t.steps[step] != null) player.tap(ti, t.steps[step]); else player.hush(); }
     remember(); drawMachine();
   }
@@ -357,6 +358,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
 
   /** A pad was hit: play it now, and if recording, write it into the nearest step. */
   function padHit(ti, value) {
+    if (hearing) sampler.stop();
     const step = player.tap(ti, value);
     if (recording && step != null) { setStep(m, ti, step, value); remember(); drawMachine(); }
   }
