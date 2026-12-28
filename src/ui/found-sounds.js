@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Binamra Bhusal
 // The Sounds section: a pocket machine. Catch everyday sounds, put them on a step
-// loop (1, 2 or 4 bars of 4/4) with a small drum kit, play them live on pads, mutate them into something
-// strange, and keep them in a sound diary. Your hum is optional here: its key can
+// loop (1, 2 or 4 bars, in the time signature you pick) with a small drum kit, play them live on
+// pads, mutate them into something strange, and keep them in a sound diary. Your hum is optional here: its key can
 // set the pads, and you can play your tune with a sound, but nothing needs it.
 //
 // Self-contained on purpose: it draws its own panels inside #view-sounds, keeps its
@@ -15,8 +15,8 @@ import {
   describeRecipe, autoTags, parseTags, groupByDay, defaultSoundName, MAX_SECONDS, voiceFromHum,
 } from '../core/found.js';
 import {
-  BAR, BARS, SLOTS, DRUMS, clampBpm, clampGain, isDrum, toggleStep, setStep, clearTrack, copyBar, setBars,
-  loopSteps, hasHits, drumKit, renderLoop, saveMachine, restoreMachine, tuneSteps,
+  BARS, SIGS, SLOTS, DRUMS, MIN_BPM, MAX_BPM, clampBpm, clampGain, isDrum, toggleStep, setStep, setTrack, clearTrack,
+  copyBar, setBars, setSig, awayHits, sigSteps, barSteps, loopBars, loopSteps, stepInfo, hasHits, drumKit, renderLoop, saveMachine, restoreMachine, tuneSteps,
 } from '../core/machine.js';
 import { quantize, steadyTempo } from '../core/rhythm.js';
 import { midiToName } from '../core/notes.js';
@@ -34,6 +34,14 @@ const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&l
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `s${Date.now()}${Math.random().toString(36).slice(2)}`);
 const KEYS = [...Array(12).keys()].flatMap((tonic) => [{ tonic, mode: 'major' }, { tonic, mode: 'minor' }]);
 const sameKey = (a, b) => a && b && a.tonic === b.tonic && a.mode === b.mode;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+/** A time signature in words: how many squares to a beat, and how the beats fall together. */
+function sigHint(sig) {
+  const { groups, count } = SIGS[sig];
+  const beats = groups.reduce((a, b) => a + b, 0) / count;
+  const felt = count === 2 ? `, felt as ${groups.map((g) => g / count).join(' + ')}` : '';
+  return `Each bar of ${sig} has ${beats} beats of ${count} squares${felt}.${count === 2 ? ' BPM still counts quarter notes: 4 squares.' : ''}`;
+}
 const slugOf = (name) => String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'sound';
 
 function dayLabel(day) {
@@ -95,21 +103,25 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
         <h2 id="pm-h">Pocket machine</h2>
         <span class="hint" id="pm-count"></span>
       </div>
-      <p class="hint">Make a loop from drums and sounds you catch. Pick a row, then tap squares to put hits on the beat. Each bar has 4 beats of 4 squares.</p>
+      <p class="hint">Make a loop from drums and sounds you catch. Pick a row, then tap squares to put hits on the beat. <span id="pm-sig-hint"></span></p>
       <div class="pm-transport">
         <button type="button" class="primary" id="pm-play">▶ Play</button>
         <button type="button" class="pm-rec" id="pm-rec" aria-pressed="false"><span class="dot"></span>Record taps</button>
         <div class="pm-tempo" role="group" aria-label="Tempo">
           <button type="button" id="pm-slower" aria-label="Slower">−</button>
-          <span><b id="pm-bpm"></b> BPM</span>
+          <label><input type="number" id="pm-bpm" min="${MIN_BPM}" max="${MAX_BPM}" step="1" inputmode="numeric" aria-label="Beats per minute"> BPM</label>
           <button type="button" id="pm-faster" aria-label="Faster">+</button>
+          <input type="range" id="pm-bpm-slider" min="${MIN_BPM}" max="${MAX_BPM}" step="1" aria-label="Tempo in beats per minute">
         </div>
         <label class="fs-check"><input type="checkbox" id="pm-swing"> Swing</label>
       </div>
       <div class="pm-bars" role="group" aria-label="Loop length">
         <span class="hint">Loop</span>
         ${BARS.map((b) => `<button type="button" class="pm-bar-len" data-bars="${b}">${b} bar${b === 1 ? '' : 's'}</button>`).join('')}
-        <span class="hint">of 4/4</span>
+      </div>
+      <div class="pm-bars" role="group" aria-label="Time signature">
+        <span class="hint">Time</span>
+        ${Object.keys(SIGS).map((s) => `<button type="button" class="pm-sig" data-sig="${s}">${s}</button>`).join('')}
       </div>
       <div class="pm-rows" id="pm-rows" role="group" aria-label="Rows"></div>
       <div class="pm-pages">
@@ -222,19 +234,24 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   // ---------- The machine ----------
 
   function drawMachine() {
-    $('pm-bpm').textContent = m.bpm;
+    drawTempo();
     $('pm-swing').checked = m.swing;
-    const bars = loopSteps(m) / BAR;
+    const bars = loopBars(m), bar = barSteps(m);
+    $('pm').style.setProperty('--pm-bar', bar);
+    $('pm').style.setProperty('--pm-row', SIGS[m.sig].row);
+    $('pm-sig-hint').textContent = sigHint(m.sig);
+    for (const b of root.querySelectorAll('.pm-sig')) { const on = b.dataset.sig === m.sig; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
     if (page >= bars) page = bars - 1;
     for (const b of root.querySelectorAll('.pm-bar-len')) { const on = Number(b.dataset.bars) === bars; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }
-    $('pm-pages').innerHTML = bars > 1 ? Array.from({ length: bars }, (_, b) => `<button type="button" class="pm-page${b === page ? ' on' : ''}${playhead != null && Math.floor(playhead / BAR) === b ? ' now' : ''}" data-page="${b}" aria-pressed="${b === page}">Bar ${b + 1}</button>`).join('') : '';
+    $('pm-pages').innerHTML = bars > 1 ? Array.from({ length: bars }, (_, b) => `<button type="button" class="pm-page${b === page ? ' on' : ''}${playhead != null && Math.floor(playhead / bar) === b ? ' now' : ''}" data-page="${b}" aria-pressed="${b === page}">Bar ${b + 1}</button>`).join('') : '';
     $('pm-copy-bar').hidden = bars === 1;
     $('pm-copy-bar').textContent = `Copy bar ${page + 1} to the other bars`;
     $('pm-play').textContent = player.playing ? '■ Stop' : '▶ Play';
     $('pm-rec').classList.toggle('on', recording);
     $('pm-rec').setAttribute('aria-pressed', String(recording));
     const hits = m.tracks.reduce((n, t) => n + t.steps.slice(0, loopSteps(m)).filter((s) => s != null).length, 0);
-    $('pm-count').textContent = hits ? `${hits} hit${hits === 1 ? '' : 's'}` : '';
+    const away = awayHits(m);
+    $('pm-count').textContent = [hits && plural(hits, 'hit'), away && `${away} put away`].filter(Boolean).join(' · ');
     $('pm-rows').innerHTML = m.tracks.map((t, ti) => {
       const empty = !isDrum(t) && !slots[t.slot];
       return `<button type="button" class="pm-row${ti === sel ? ' on' : ''}${t.mute ? ' muted' : ''}${empty ? ' empty' : ''}${isDrum(t) ? ' drum' : ''}" data-ti="${ti}" aria-pressed="${ti === sel}">${empty ? '+ ' : ''}${esc(shortName(t))}</button>`;
@@ -242,28 +259,37 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     drawSteps(); drawGrid();
     const t = m.tracks[sel];
     $('pm-mute').textContent = t.mute ? 'Unmute' : 'Mute';
-    $('pm-clear-row').disabled = !t.steps.slice(0, loopSteps(m)).some((s) => s != null);
+    $('pm-clear-row').disabled = !t.steps.slice(0, loopSteps(m)).some((s) => s != null) && !awayHits(m, sel);
     if (document.activeElement !== $('pm-vol')) $('pm-vol').value = Math.round(t.gain * 100);
     $('pm-row-hint').textContent = !isDrum(t) && !slots[t.slot] ? 'Catch a sound below to fill this row.' : '';
     $('pm-save-loop').disabled = !hasHits(m);
-    $('pm-clear-all').disabled = !hasHits(m);
+    $('pm-clear-all').disabled = !hasHits(m) && !away;
+  }
+
+  /** Just the tempo controls. The number box is left alone while you're typing in it. */
+  function drawTempo() {
+    if (document.activeElement !== $('pm-bpm')) $('pm-bpm').value = m.bpm;
+    $('pm-bpm-slider').value = m.bpm;
+    $('pm-slower').disabled = m.bpm <= MIN_BPM;
+    $('pm-faster').disabled = m.bpm >= MAX_BPM;
   }
 
   function drawSteps() {
-    const t = m.tracks[sel], from = page * BAR;
-    $('pm-steps').innerHTML = t.steps.slice(from, from + BAR).map((v, k) => {
+    const t = m.tracks[sel], bar = barSteps(m), from = page * bar;
+    $('pm-steps').innerHTML = t.steps.slice(from, from + bar).map((v, k) => {
       const i = from + k;
       const label = v == null ? '' : isDrum(t) ? '' : noteName(v);
-      const beat = `${Math.floor(k / 4) + 1}.${(k % 4) + 1}`;
-      return `<button type="button" class="pm-step${v != null ? ' on' : ''}${k % 4 === 0 ? ' beat' : ''}${i === playhead ? ' now' : ''}" data-step="${i}" aria-pressed="${v != null}" aria-label="Bar ${page + 1}, beat ${beat}${v != null ? `, on${label ? ` at ${label}` : ''}` : ''}">${label ? `<b>${esc(label)}</b>` : ''}<span>${k % 4 === 0 ? Math.floor(k / 4) + 1 : '·'}</span></button>`;
+      const { start, beat, sub } = stepInfo(m.sig, k);
+      return `<button type="button" class="pm-step${v != null ? ' on' : ''}${start ? ' beat' : ''}${i === playhead ? ' now' : ''}" data-step="${i}" aria-pressed="${v != null}" aria-label="Bar ${page + 1}, beat ${beat}.${sub}${v != null ? `, on${label ? ` at ${label}` : ''}` : ''}">${label ? `<b>${esc(label)}</b>` : ''}<span>${sub === 1 ? beat : '·'}</span></button>`;
     }).join('');
   }
 
   function drawGrid() {
+    const bar = barSteps(m);
     $('pm-grid').innerHTML = m.tracks.map((t, ti) => `
       <div class="pm-grid-row${ti === sel ? ' on' : ''}${t.mute ? ' muted' : ''}" data-ti="${ti}">
         <span class="pm-grid-name">${esc(shortName(t))}</span>
-        ${t.steps.slice(page * BAR, page * BAR + BAR).map((v, k) => { const i = page * BAR + k; return `<button type="button" class="pm-cell${v != null ? ' on' : ''}${k % 4 === 0 ? ' beat' : ''}${i === playhead ? ' now' : ''}" data-step="${i}" tabindex="-1" aria-label="${esc(rowName(t))}, bar ${page + 1}, step ${k + 1}"></button>`; }).join('')}
+        ${t.steps.slice(page * bar, page * bar + bar).map((v, k) => { const i = page * bar + k; return `<button type="button" class="pm-cell${v != null ? ' on' : ''}${stepInfo(m.sig, k).start ? ' beat' : ''}${i === playhead ? ' now' : ''}" data-step="${i}" tabindex="-1" aria-label="${esc(rowName(t))}, bar ${page + 1}, step ${k + 1}"></button>`; }).join('')}
       </div>`).join('');
   }
 
@@ -272,7 +298,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     playhead = step;
     for (const b of root.querySelectorAll('.pm-step.now, .pm-cell.now, .pm-page.now')) b.classList.remove('now');
     if (step == null) return;
-    root.querySelector(`#pm-pages .pm-page[data-page="${Math.floor(step / BAR)}"]`)?.classList.add('now');
+    root.querySelector(`#pm-pages .pm-page[data-page="${Math.floor(step / barSteps(m))}"]`)?.classList.add('now');
     root.querySelector(`#pm-steps .pm-step[data-step="${step}"]`)?.classList.add('now');
     for (const b of root.querySelectorAll(`#pm-grid .pm-cell[data-step="${step}"]`)) b.classList.add('now');
   }
@@ -308,16 +334,25 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (recording && step != null) { setStep(m, ti, step, value); remember(); drawMachine(); }
   }
 
+  /** Change the time signature. Returns what happened to hits that no longer fit, or that fit again. */
+  function changeSig(sig) {
+    const before = awayHits(m);
+    setSig(m, sig);
+    const now = awayHits(m), away = now - before;
+    if (away > 0) return `${plural(away, 'hit')} past the end of the shorter bar ${away === 1 ? 'is' : 'are'} put away, and come${away === 1 ? 's' : ''} back if you pick a longer bar.`;
+    if (away < 0) return `${plural(-away, 'hit')} that didn’t fit before ${away === -1 ? 'is' : 'are'} back.`;
+    return '';
+  }
+
   async function saveLoop() {
     say('Making the loop file…');
     const sr = 44100;
-    const bars = loopSteps(m) / BAR;
-    const loops = 4 / bars;               // the file is always 4 bars of 4/4, so it lines up anywhere
+    const loops = 4 / loopBars(m);        // the file is always 4 whole bars, so it lines up anywhere
     const samples = renderLoop(m, m.tracks.map((_, ti) => sourceFor(ti)), { sampleRate: sr, loops });
     const names = slots.filter(Boolean).map((s) => s.name).join(', ');
-    const bytes = encodeWav(samples, sr, { format: 'surilo-loop', version: 2, bpm: m.bpm, bars: 4, sig: '4/4', sounds: names });
-    await share(new File([bytes], `surilo-loop-4-bars-${m.bpm}bpm.wav`, { type: 'audio/wav' }));
-    say(`Your loop as exactly 4 bars of 4/4 at ${m.bpm} BPM. It repeats without a gap.`);
+    const bytes = encodeWav(samples, sr, { format: 'surilo-loop', version: 2, bpm: m.bpm, bars: 4, sig: m.sig, sounds: names });
+    await share(new File([bytes], `surilo-loop-4-bars-${m.sig === '4/4' ? '' : `${m.sig.replace('/', '-')}-`}${m.bpm}bpm.wav`, { type: 'audio/wav' }));
+    say(`Your loop as exactly 4 bars of ${m.sig} at ${m.bpm} BPM. It repeats without a gap.`);
   }
 
   // ---------- Live pads ----------
@@ -384,16 +419,17 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const choice = $('hl-with').value;
     // The notes as written: with a beat, exactly as the Notes tab writes them; without one,
     // snapped the same way at the loop's tempo. Only the note starts go in (a loop row holds hits).
-    let written, barLen = BAR, bpm = null;
+    let written, sig = m.sig, bpm = null;
     if (h.rhythm && h.tempo) {
       written = h.rhythm.notes.map((q, i) => ({ midi: h.notes[i].midi + (h.shift || 0), e: q.e }));
-      barLen = h.rhythm.barLen;
+      // Your hum's own time signature comes with it, so its bars stay bars.
+      if (Object.hasOwn(SIGS, h.tempo.sig)) sig = h.tempo.sig;
       bpm = humBpm(h.tempo);
     } else {
       const r = quantize(h.notes, steadyTempo({ bpm: m.bpm, origin: h.notes[0].start }));
       written = r.notes.map((q, i) => ({ midi: h.notes[i].midi + (h.shift || 0), e: q.e }));
     }
-    const tune = tuneSteps(written, { barLen });
+    const tune = tuneSteps(written, { barLen: sigSteps(sig) });
 
     // Which row: the voice gets a slot of its own (the one it had before, or a free one).
     let slot;
@@ -427,16 +463,20 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     }
     // A loop at least as long as the tune; a shorter tune repeats to fill it, like any loop.
     if (bpm) m.bpm = bpm;
-    const bars = Math.max(loopSteps(m) / BAR, tune.bars);
+    clearTrack(m, ti);
+    const sigChanged = sig !== m.sig;
+    const change = changeSig(sig);
+    const bars = Math.max(loopBars(m), tune.bars), bar = barSteps(m);
     setBars(m, bars);
-    t.steps = tune.steps.map((v, i) => (i < bars * BAR ? tune.steps[i % (tune.bars * BAR)] : null));
+    setTrack(m, ti, tune.steps.map((v, i) => (i < bars * bar ? tune.steps[i % (tune.bars * bar)] : null)));
     soundSel = slot; sel = ti; page = 0;
     remember();
     drawAll();
     if (!player.playing) togglePlay();
     const notesIn = written.length - tune.dropped;
-    say(`Your tune is on row ${rowName(t)}: ${notesIn} note${notesIn === 1 ? '' : 's'} over ${tune.bars} bar${tune.bars === 1 ? '' : 's'}${
+    say(`Your tune is on row ${rowName(t)}: ${notesIn} note${notesIn === 1 ? '' : 's'} over ${plural(tune.bars, 'bar')} of ${sig}${
       bpm ? ` at ${m.bpm} BPM` : ''}.${tune.dropped ? ` The last ${tune.dropped} didn’t fit in 4 bars.` : ''}${
+      sigChanged && change ? ` ${change}` : ''}${
       choice === 'voice' ? ' Keep it in your diary (Your sound, below) to have your voice here next time.' : ''}`);
   }
 
@@ -711,15 +751,50 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (recording && !player.playing) togglePlay();
     drawMachine(); drawPads();
   });
-  const nudge = (d) => { m.bpm = clampBpm(m.bpm + d); remember(); drawMachine(); };
-  $('pm-slower').addEventListener('click', () => nudge(-5));
-  $('pm-faster').addEventListener('click', () => nudge(5));
+  const setTempo = (bpm) => { m.bpm = clampBpm(bpm); remember(); drawTempo(); drawHumLoop(); };
+  // − / + move by 1; hold to keep going, faster the longer you hold (as on the Hum tab).
+  function holdToRepeat(btn, delta) {
+    let timer = 0, held = 0;
+    const end = () => { clearTimeout(timer); timer = 0; };
+    const tick = () => {
+      setTempo(m.bpm + delta);
+      if (btn.disabled) { end(); return; }
+      timer = setTimeout(tick, held++ < 8 ? 110 : 45);
+    };
+    btn.addEventListener('pointerdown', (e) => {
+      if (e.button) return;
+      e.preventDefault();          // no text selection or long-press menu
+      $('pm-bpm').blur();          // a number being typed counts first
+      end(); held = 0;
+      setTempo(m.bpm + delta);
+      timer = setTimeout(tick, 400);
+    });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) btn.addEventListener(ev, end);
+    btn.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Keyboard (Enter / Space) arrives as a click with no pointer.
+    btn.addEventListener('click', (e) => { if (e.detail === 0) setTempo(m.bpm + delta); });
+  }
+  holdToRepeat($('pm-slower'), -1);
+  holdToRepeat($('pm-faster'), 1);
+  $('pm-bpm-slider').addEventListener('input', (e) => setTempo(e.target.value));
+  $('pm-bpm').addEventListener('change', (e) => {
+    if (e.target.value !== '') setTempo(e.target.value);
+    e.target.value = m.bpm;        // what it became, if you typed past the ends
+  });
+  $('pm-bpm').addEventListener('keydown', (e) => { if (e.key === 'Enter') e.target.blur(); });
   $('pm-swing').addEventListener('change', (e) => { m.swing = e.target.checked; remember(); });
   root.querySelector('.pm-bars').addEventListener('click', (e) => {
     const b = e.target.closest('.pm-bar-len');
     if (!b) return;
     setBars(m, Number(b.dataset.bars));
     remember(); drawMachine();
+  });
+  $('pm').addEventListener('click', (e) => {
+    const b = e.target.closest('.pm-sig');
+    if (!b || b.dataset.sig === m.sig) return;
+    const change = changeSig(b.dataset.sig);
+    remember(); drawMachine();
+    if (change) say(change);
   });
   $('pm-pages').addEventListener('click', (e) => { const b = e.target.closest('.pm-page'); if (b) { page = Number(b.dataset.page); drawMachine(); } });
   $('pm-copy-bar').addEventListener('click', () => {

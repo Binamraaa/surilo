@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import {
   STEPS, SLOTS, DRUMS, newMachine, setStep, toggleStep, clearTrack, hasHits, stepTimes, stepSeconds,
   loopSeconds, nearestStep, clampBpm, saveMachine, restoreMachine, drumKit, renderLoop, SWING,
-  BAR, loopSteps, setBars, copyBar, clampGain,
+  BAR, loopSteps, setBars, copyBar, clampGain, SIGS, barSteps, sigSteps, setSig, awayHits, moveStep, stepInfo, tuneSteps,
 } from '../src/core/machine.js';
 import { levelSound } from '../src/core/found.js';
 
@@ -192,7 +192,7 @@ test('your hummed tune goes onto a sound row note for note, in the shortest loop
   // 3/4: positions count from the hum's own bar, sixteenth for sixteenth.
   const waltz = tuneSteps([{ midi: 60, e: 12 }, { midi: 64, e: 20 }, { midi: 67, e: 24 }], { barLen: 12 });
   assert.deepEqual([0, 8, 12].map((i) => waltz.steps[i]), [60, 64, 67]);
-  assert.equal(waltz.bars, 1);
+  assert.equal(waltz.bars, 2);                // two bars of 3/4: it loops as a waltz, with no gap
   assert.deepEqual(tuneSteps([]).steps.filter((v) => v != null), []);
 });
 
@@ -223,4 +223,122 @@ test('a saved sound step far out of range comes back as a playable note, not an 
   saved.tracks[4].steps[0] = 1e6; saved.tracks[4].steps[1] = -50; saved.tracks[4].steps[2] = 64.4;
   const back = restoreMachine(JSON.stringify(saved)).machine;
   assert.deepEqual(back.tracks[4].steps.slice(0, 3), [127, 0, 64]);
+});
+
+const kitSources = (m) => { const kit = drumKit(SR); return m.tracks.map((t) => (t.kind === 'drum' ? { samples: kit[t.drum], sampleRate: SR, home: 0 } : null)); };
+
+test('time signatures: bar lengths, strong beats and counting', () => {
+  assert.deepEqual(Object.fromEntries(Object.keys(SIGS).map((s) => [s, sigSteps(s)])), { '4/4': 16, '3/4': 12, '5/4': 20, '6/8': 12, '7/8': 14 });
+  const strong = (sig) => Array.from({ length: sigSteps(sig) }, (_, k) => k).filter((k) => stepInfo(sig, k).start);
+  assert.deepEqual(strong('4/4'), [0, 4, 8, 12]);
+  assert.deepEqual(strong('3/4'), [0, 4, 8]);
+  assert.deepEqual(strong('6/8'), [0, 6]);           // two groups of three eighths, not three quarters
+  assert.deepEqual(strong('7/8'), [0, 4, 8]);        // 2 + 2 + 3
+  assert.deepEqual(stepInfo('4/4', 6), { start: false, beat: 2, sub: 3 });
+  assert.deepEqual(stepInfo('7/8', 13), { start: false, beat: 7, sub: 2 });
+  for (const [sig, { groups, count, row }] of Object.entries(SIGS)) {
+    assert.equal(sigSteps(sig) % 2, 0, `${sig}: an even bar, so swing leans the same steps in every bar`);
+    assert.equal(sigSteps(sig) / count, Number(sig.split('/')[0]), `${sig}: as many beats as its top number`);
+    assert.ok(sigSteps(sig) * 4 <= STEPS, sig);
+    // A phone row never cuts a group in half.
+    let at = 0; const ends = groups.map((g) => (at += g));
+    for (let c = row; c < sigSteps(sig); c += row) assert.ok(ends.includes(c), `${sig}: row ends inside a group`);
+  }
+});
+
+test('changing the time signature keeps every hit in its bar and place; nothing is lost in a shorter bar', () => {
+  for (const sig of Object.keys(SIGS)) {
+    const m = newMachine(), n = sigSteps(sig);
+    for (let b = 0; b < 4; b++) for (const k of [0, 5, 11, 12, 15]) setStep(m, 4, b * BAR + k, 60 + b + k);
+    const before = JSON.stringify(m.tracks);
+    setSig(m, sig);
+    assert.equal(barSteps(m), n);
+    assert.equal(loopSteps(m), 4 * n);
+    for (let b = 0; b < 4; b++) for (const k of [0, 5, 11, 12, 15]) if (k < n) assert.equal(m.tracks[4].steps[b * n + k], 60 + b + k, `${sig} bar ${b + 1} step ${k}`);
+    const fits = [0, 5, 11, 12, 15].filter((k) => k < n).length;
+    assert.equal(m.tracks[4].steps.filter((v) => v != null).length, 4 * fits);
+    assert.equal(awayHits(m), 4 * (5 - fits));
+    assert.equal(awayHits(m, 0), 0);
+    setSig(m, '4/4');
+    assert.equal(awayHits(m), 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(m.tracks)).map((t) => t.steps), JSON.parse(before).map((t) => t.steps), `${sig} and back`);
+  }
+  const m = newMachine();
+  setSig(m, '9/8'); setSig(m, 'toString');            // not choices
+  assert.equal(m.sig, '4/4');
+});
+
+test('hits put away follow the bars: copied, repeated and cleared with them', () => {
+  const m = newMachine();
+  setBars(m, 1);
+  setStep(m, 0, 0, 0); setStep(m, 0, 14, 0);
+  setSig(m, '3/4');
+  assert.equal(awayHits(m), 1);
+  setBars(m, 2);
+  assert.equal(awayHits(m), 2);
+  setStep(m, 0, 12, null);
+  copyBar(m, 1);
+  setSig(m, '4/4');
+  assert.deepEqual(m.tracks[0].steps.slice(0, 32).flatMap((v, i) => (v == null ? [] : [i])), [14, 30]);
+  setSig(m, '3/4');
+  clearTrack(m, 0);
+  assert.equal(awayHits(m), 0);
+  setSig(m, '4/4');
+  assert.equal(hasHits(m), false);
+});
+
+test('a loop comes back in its time signature, with the hits put away; 4/4 loops open unchanged', () => {
+  const m = newMachine();
+  for (const k of [0, 6, 13, 15]) { setStep(m, 0, BAR + k, 0); setStep(m, 5, BAR + k, 70); }
+  setSig(m, '7/8');
+  const back = restoreMachine(saveMachine(m)).machine;
+  assert.equal(back.sig, '7/8');
+  assert.deepEqual(back.tracks.map((t) => t.steps), m.tracks.map((t) => t.steps));
+  assert.equal(awayHits(back), 2);
+  assert.equal(setSig(back, '4/4').tracks[5].steps[BAR + 15], 70);
+  // As the app before time signatures wrote it: 64 steps a row, no `sig`.
+  const steps = Array(64).fill(null); steps[0] = 0; steps[63] = 0;
+  const old = restoreMachine(JSON.stringify({ v: 2, bpm: 95, swing: true, bars: 4, tracks: [{ steps, mute: false, gain: 0.7 }], slots: [] })).machine;
+  assert.equal(old.sig, '4/4');
+  assert.equal(old.bpm, 95);
+  assert.deepEqual(old.tracks[0].steps.slice(0, 64), steps);
+  assert.equal(loopSteps(old), 64);
+  // A 4/4 loop is still written in a way that older app reads (version 2).
+  assert.equal(JSON.parse(saveMachine(old)).v, 2);
+  // Odd data doesn't break it.
+  for (const bad of [{ sig: '9/8' }, { sig: 7 }, { sig: '__proto__' }]) assert.equal(restoreMachine(JSON.stringify({ v: 3, ...bad, tracks: [{ tail: 'x' }] })).machine.sig, '4/4');
+});
+
+test('the saved loop is exactly 4 bars long in every time signature, at any whole tempo', () => {
+  for (const sig of Object.keys(SIGS)) for (const bpm of [83, 97, 101]) {
+    const m = newMachine();
+    setSig(m, sig); m.bpm = bpm;
+    const n = sigSteps(sig);
+    for (let b = 0; b < 4; b++) setStep(m, 0, b * n, 0);   // a kick on every beat 1
+    const out = renderLoop(m, kitSources(m), { sampleRate: SR, loops: 1 });
+    const quarters = { '4/4': 4, '3/4': 3, '5/4': 5, '6/8': 3, '7/8': 3.5 }[sig];
+    assert.equal(out.length, Math.round(4 * quarters * (60 / bpm) * SR), `${sig} at ${bpm}`);
+    for (let b = 0; b < 4; b++) {
+      const at = Math.round(b * quarters * (60 / bpm) * SR);
+      const energy = (from) => { let e = 0; for (let i = 0; i < 1500; i++) e += out[(from + i + out.length) % out.length] ** 2; return e; };
+      assert.ok(energy(at) > 50 * (energy(at - 1500) + 1e-6), `${sig} at ${bpm}: kick on bar ${b + 1}`);
+    }
+  }
+});
+
+test('changing the time signature while it plays carries on from the same place in the bar', () => {
+  const m = newMachine();
+  setSig(m, '3/4');
+  assert.equal(moveStep(BAR + 5, BAR, m), 12 + 5);     // bar 2, step 6 stays bar 2, step 6
+  assert.equal(moveStep(BAR + 13, BAR, m), 24);        // past the shorter bar's end: bar 3, beat 1
+  assert.equal(moveStep(3 * BAR + 13, BAR, m), 0);     // in the last bar: round to the top
+  setSig(m, '5/4');
+  assert.equal(moveStep(2 * 12 + 11, 12, m), 2 * 20 + 11);
+});
+
+test('a tune hummed in 6/8 or 3/4 fills whole bars of its own time signature', () => {
+  const jig = tuneSteps([0, 6, 12, 18, 24, 30].map((e, i) => ({ midi: 60 + i, e })), { barLen: 12 });
+  assert.equal(jig.bars, 4);                            // 3 bars of notes: the next loop length that holds them
+  const long = tuneSteps([0, 47, 48].map((e) => ({ midi: 60, e })), { barLen: 12 });
+  assert.equal(long.dropped, 1);                       // 4 bars of 6/8 end at step 48
 });

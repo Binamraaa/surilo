@@ -151,3 +151,19 @@ test('with no tempo, transcription is exactly as before', () => {
   assert.deepEqual(transcribe(frames, { mask: [] }), transcribe(frames));
   assert.deepEqual(transcribe(frames, { mask: null }), transcribe(frames));
 });
+
+test('in-between tempos (83, 97, 113 BPM…): the rhythm is read the same as at a round one', () => {
+  for (const bpm of [67, 83, 97, 113, 127]) {
+    for (const seed of [1, 2]) {
+      const notes = onsetsFor(DEMO_MELODIES['Ode to Joy'], { bpm, lateMs: 40, jitterMs: 25, seed });
+      const map = trackTempo(notes.map((n) => n.t), { bpm });
+      assertOnBeat(map, notes, '4/4', `${bpm} BPM, seed ${seed}`);
+    }
+    // End to end: from the sound itself to notes on their beats.
+    const { samples, sampleRate, truth, grid } = synthHum(DEMO_MELODIES['Ode to Joy'], { bpm });
+    const { notes } = transcribe(analyseBuffer(samples, sampleRate));
+    assert.equal(notes.length, truth.length, `${bpm} BPM: every note found`);
+    const map = trackTempo(notes.map((n) => n.start - grid.origin), { bpm });
+    assertOnBeat(map, notes.map((n, i) => ({ t: n.start - grid.origin, beat: truth[i].beat })), '4/4', `${bpm} BPM, hummed`);
+  }
+});

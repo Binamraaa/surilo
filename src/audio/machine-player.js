@@ -5,7 +5,7 @@
 // the page is busy. Tempo, swing, mutes and hits are read live, so changes are heard
 // on the next step. Shares the app's AudioContext but has its own output and stop.
 
-import { stepSeconds, SWING, loopSteps, isDrum, MONO_FADE } from '../core/machine.js';
+import { stepSeconds, SWING, barSteps, loopSteps, moveStep, isDrum, MONO_FADE } from '../core/machine.js';
 
 const AHEAD = 0.12, TICK = 25;
 
@@ -18,7 +18,7 @@ const AHEAD = 0.12, TICK = 25;
  */
 export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = () => {} }) {
   let out = null, timer = 0, raf = 0, playing = false;
-  let nextStep = 0, nextTime = 0;
+  let nextStep = 0, nextTime = 0, bar = 0;   // bar: steps in a bar, as last seen
   const booked = [];                    // {step, time}, for the playhead and for live taps
   const voices = new Set();
   const buffers = new WeakMap();        // samples → AudioBuffer
@@ -75,8 +75,19 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
     s.onended = () => { voices.delete(s); if (lastOf.get(ti)?.s === s) lastOf.delete(ti); };
   }
 
+  /** The time signature changed while playing: carry on from the same place in the bar. */
+  function followBar(m) {
+    const now = barSteps(m);
+    if (bar && now !== bar) {
+      nextStep = moveStep(nextStep, bar, m);
+      for (const b of booked) b.step = moveStep(b.step, bar, m);
+    }
+    bar = now;
+  }
+
   function book() {
     const c = getCtx(), m = getMachine();
+    followBar(m);
     // The timer stalled (screen locked, tab in the background): skip the steps that went by,
     // as the metronome does, instead of playing them all at once when it wakes.
     const late = c.currentTime - nextTime;
@@ -102,6 +113,7 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
 
   function draw() {
     const c = getCtx(), now = c.currentTime - heardAfter(c);
+    followBar(getMachine());
     let cur = null;
     for (const b of booked) if (b.time <= now) cur = b.step;
     onStep(cur);
@@ -115,7 +127,7 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
       const c = getCtx();
       if (c.state === 'suspended') c.resume();
       playing = true;
-      nextStep = 0; nextTime = c.currentTime + 0.06; booked.length = 0;
+      nextStep = 0; bar = 0; nextTime = c.currentTime + 0.06; booked.length = 0;
       book();
       timer = setInterval(book, TICK);
       raf = requestAnimationFrame(draw);
@@ -138,6 +150,7 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
       const now = c.currentTime;
       hit(ti, value, now + 0.005);
       if (!playing || !booked.length) return null;
+      followBar(getMachine());
       // You tap with what you hear, and each step is heard a little after its time.
       const heard = now - heardAfter(c);
       let best = null;
