@@ -12,11 +12,11 @@
 
 import {
   trimSound, levelSound, soundPitch, padNotes, applyRecipe, randomRecipe, pickStep, MUTATIONS,
-  describeRecipe, autoTags, parseTags, groupByDay, defaultSoundName, MAX_SECONDS, voiceFromHum,
+  describeRecipe, autoTags, parseTags, groupByDay, defaultSoundName, TAKE_SECONDS, isTake, takePitch, voiceFromHum,
 } from '../core/found.js';
 import {
   BARS, SIGS, SLOTS, DRUMS, MIN_BPM, MAX_BPM, clampBpm, clampGain, isDrum, toggleStep, setStep, setTrack, clearTrack,
-  copyBar, setBars, setSig, awayHits, sigSteps, barSteps, loopBars, loopSteps, stepInfo, hasHits, drumKit, renderLoop, saveMachine, restoreMachine, tuneSteps,
+  copyBar, setBars, setSig, awayHits, sigSteps, barSteps, loopBars, loopSteps, stepInfo, hasHits, drumKit, renderLoop, saveMachine, restoreMachine, tuneSteps, shiftTrack, trackRounds, fileLoops,
 } from '../core/machine.js';
 import { quantize, steadyTempo } from '../core/rhythm.js';
 import { midiToName } from '../core/notes.js';
@@ -67,17 +67,18 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   let saved = { machine: null, slots: [] };
   try { saved = restoreMachine(localStorage.getItem(STORE)); } catch { saved = restoreMachine(null); }
   const m = saved.machine;
-  /** The four sound slots: {original, sound, sampleRate, recipe, undo, pitch, id, name, tags, kept} or null. */
+  /** The four sound slots: {original, sound, sampleRate, recipe, undo, pitch, id, name, tags, kept, take} or null. */
   const slots = Array(SLOTS).fill(null);
   let sel = 0;              // selected row of the machine (0–3 drums, 4–7 sounds)
   let soundSel = 0;         // the sound slot the pads and the "Your sound" panel work on
   let key = null;           // chosen key, or null = your hum's key (or C major with no hum)
   let recording = false, playhead = null;
   let page = 0;             // which bar the step editor shows
-  let mic = null, micTimer = 0;
+  let mic = null, micTimer = 0, micClock = 0;
   let diary = [], filter = null, openItem = null, usable = true;
   let withChords = true;
   let kit = null;
+  let hearing = false;      // “Hear it” is playing the sound
 
   const kitSource = (d) => { kit ||= drumKit(KIT_RATE); return { samples: kit[d], sampleRate: KIT_RATE, home: 0 }; };
   const sourceFor = (ti) => {
@@ -85,8 +86,10 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (!t) return null;
     if (isDrum(t)) return kitSource(t.drum);
     const s = slots[t.slot];
-    return s ? { samples: s.sound, sampleRate: s.sampleRate, home: s.pitch.midi, mono: !!s.mono } : null;
+    return s ? { samples: s.sound, sampleRate: s.sampleRate, home: s.pitch.midi, mono: !!s.mono, take: !!s.take } : null;
   };
+  const secondsOf = (s) => s.sound.length / s.sampleRate;
+  const roundsNow = () => m.tracks.map((_, ti) => trackRounds(m, ti, sourceFor(ti)));
   const player = createMachinePlayer(getCtx, { getMachine: () => m, sourceFor, onStep: showPlayhead });
   const trackOfSlot = (i) => m.tracks.findIndex((t) => !isDrum(t) && t.slot === i);
   const cur = () => slots[soundSel];
@@ -173,13 +176,13 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
         <h2 id="fs-sound-h">Your sound</h2>
         <button type="button" id="fs-hear" hidden>▶ Hear it</button>
       </div>
-      <p class="hint" id="fs-intro">Catch any sound around you, like a spoon on a glass, a door or a sneeze. Surilo finds its note so you can play it on pads and put it in the loop.</p>
+      <p class="hint" id="fs-intro">Catch any sound around you, like a spoon on a glass, a door or a sneeze, or hum a phrase. A short sound gets a note you can play on pads; a hummed phrase plays in the loop just as you hummed it.</p>
       <div class="fs-catch">
         <button type="button" class="rec big" id="fs-rec"><span class="dot"></span><span id="fs-rec-label">Catch a sound</span></button>
         <label class="btn" id="fs-open">Open a sound file<input type="file" id="fs-file" accept="audio/*,.wav,.m4a,.mp3,.ogg,.webm"></label>
       </div>
       <div class="fs-meter" id="fs-meter" hidden><span></span></div>
-      <p class="hint fs-tip">Hold the phone close and make the sound once. Catching stops by itself after ${MAX_SECONDS} seconds.</p>
+      <p class="hint fs-tip">Hold the phone close, make the sound or hum your phrase, then tap Stop. It keeps the whole take, up to ${TAKE_SECONDS} seconds.</p>
       <div id="fs-loaded" hidden>
         <canvas class="fs-wave" id="fs-wave" height="80" aria-hidden="true"></canvas>
         <p class="fs-note" id="fs-note"></p>
@@ -261,9 +264,33 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     $('pm-mute').textContent = t.mute ? 'Unmute' : 'Mute';
     $('pm-clear-row').disabled = !t.steps.slice(0, loopSteps(m)).some((s) => s != null) && !awayHits(m, sel);
     if (document.activeElement !== $('pm-vol')) $('pm-vol').value = Math.round(t.gain * 100);
-    $('pm-row-hint').textContent = !isDrum(t) && !slots[t.slot] ? 'Catch a sound below to fill this row.' : '';
+    drawRowHint();
     $('pm-save-loop').disabled = !hasHits(m);
     $('pm-clear-all').disabled = !hasHits(m) && !away;
+  }
+
+  /** What the chosen row needs, or how its take fits the loop. */
+  function drawRowHint() {
+    const t = m.tracks[sel], s = isDrum(t) ? null : slots[t.slot];
+    const hits = t.steps.slice(0, loopSteps(m)).filter((v) => v != null).length;
+    let hint = '';
+    if (!isDrum(t) && !s) hint = 'Catch a sound below to fill this row.';
+    else if (s?.take) {
+      const long = `${secondsOf(s).toFixed(1)} s`, rounds = trackRounds(m, sel, sourceFor(sel));
+      hint = !hits ? `This is a whole take (${long}). Tap the one square where it should start.`
+        : hits > 1 ? 'Each hit starts this take again from its beginning. For the whole take, leave one hit.'
+          : rounds > 1 ? `The take (${long}) is longer than the loop, so it plays to its end and starts again every ${rounds} rounds.`
+            : `The whole take (${long}) plays each time round.`;
+    }
+    $('pm-row-hint').textContent = hint;
+  }
+
+  /** A hit in words: a note, or for a take whether it plays as caught (♪) or that many semitones away. */
+  function hitLabel(t, v) {
+    if (v == null || isDrum(t)) return '';
+    if (!slots[t.slot]?.take) return noteName(v);
+    const d = Math.round(v) - homeNote(t);
+    return d ? `${d > 0 ? '+' : '−'}${Math.abs(d)}` : '♪';
   }
 
   /** Just the tempo controls. The number box is left alone while you're typing in it. */
@@ -278,7 +305,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const t = m.tracks[sel], bar = barSteps(m), from = page * bar;
     $('pm-steps').innerHTML = t.steps.slice(from, from + bar).map((v, k) => {
       const i = from + k;
-      const label = v == null ? '' : isDrum(t) ? '' : noteName(v);
+      const label = hitLabel(t, v);
       const { start, beat, sub } = stepInfo(m.sig, k);
       return `<button type="button" class="pm-step${v != null ? ' on' : ''}${start ? ' beat' : ''}${i === playhead ? ' now' : ''}" data-step="${i}" aria-pressed="${v != null}" aria-label="Bar ${page + 1}, beat ${beat}.${sub}${v != null ? `, on${label ? ` at ${label}` : ''}` : ''}">${label ? `<b>${esc(label)}</b>` : ''}<span>${sub === 1 ? beat : '·'}</span></button>`;
     }).join('');
@@ -314,7 +341,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const t = m.tracks[ti];
     if (!isDrum(t) && !slots[t.slot]) { say('This row has no sound yet. Catch one in “Your sound” below.', true); return; }
     toggleStep(m, ti, step, isDrum(t) ? 0 : homeNote(t));
-    if (t.steps[step] != null && !player.playing) player.tap(ti, t.steps[step]);
+    if (!player.playing) { if (t.steps[step] != null) player.tap(ti, t.steps[step]); else player.hush(); }
     remember(); drawMachine();
   }
 
@@ -322,7 +349,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (player.playing) { player.stop(); recording = false; }
     else {
       if (mic) stopCatch();
-      stopOthers(); sampler.stop();
+      stopOthers(); sampler.stop(); player.hush();
       player.start();
     }
     drawMachine();
@@ -347,12 +374,14 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   async function saveLoop() {
     say('Making the loop file…');
     const sr = 44100;
-    const loops = 4 / loopBars(m);        // the file is always 4 whole bars, so it lines up anywhere
-    const samples = renderLoop(m, m.tracks.map((_, ti) => sourceFor(ti)), { sampleRate: sr, loops });
+    // The file is 4 whole bars, so it lines up anywhere, or 8, 12… when a take is longer than that.
+    const sources = m.tracks.map((_, ti) => sourceFor(ti));
+    const loops = fileLoops(m, sources), bars = loops * loopBars(m);
+    const samples = renderLoop(m, sources, { sampleRate: sr, loops });
     const names = slots.filter(Boolean).map((s) => s.name).join(', ');
-    const bytes = encodeWav(samples, sr, { format: 'surilo-loop', version: 2, bpm: m.bpm, bars: 4, sig: m.sig, sounds: names });
-    await share(new File([bytes], `surilo-loop-4-bars-${m.sig === '4/4' ? '' : `${m.sig.replace('/', '-')}-`}${m.bpm}bpm.wav`, { type: 'audio/wav' }));
-    say(`Your loop as exactly 4 bars of ${m.sig} at ${m.bpm} BPM. It repeats without a gap.`);
+    const bytes = encodeWav(samples, sr, { format: 'surilo-loop', version: 2, bpm: m.bpm, bars, sig: m.sig, sounds: names });
+    await share(new File([bytes], `surilo-loop-${bars}-bars-${m.sig === '4/4' ? '' : `${m.sig.replace('/', '-')}-`}${m.bpm}bpm.wav`, { type: 'audio/wav' }));
+    say(`Your loop as exactly ${bars} bars of ${m.sig} at ${m.bpm} BPM${bars > 4 ? ', so your whole take fits' : ''}. It repeats without a gap.`);
   }
 
   // ---------- Live pads ----------
@@ -368,9 +397,11 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (!s) return;
     drawKey();
     $('pm-pads-for').textContent = `Pads play ${s.name}`;
-    const pads = padNotes(activeKey(), s.pitch.root);
+    // A take's first pad plays it as you hummed it; the others play all of it higher or lower.
+    const notes = padNotes(activeKey(), s.pitch.root);
+    const pads = s.take ? [s.pitch.root, ...notes.filter((n) => n !== s.pitch.root)].slice(0, 8) : notes;
     const ti = trackOfSlot(soundSel);
-    $('fs-pads').innerHTML = pads.map((n, i) => `<button type="button" class="fs-pad" data-ti="${ti}" data-midi="${n}"><b>${esc(noteName(n))}</b><span>${i + 1}</span></button>`).join('');
+    $('fs-pads').innerHTML = pads.map((n, i) => `<button type="button" class="fs-pad" data-ti="${ti}" data-midi="${n}"><b>${esc(s.take ? (i ? hitLabel(m.tracks[ti], n) : 'As hummed') : noteName(n))}</b><span>${i + 1}</span></button>`).join('');
   }
 
   function drawKey() {
@@ -467,7 +498,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const sigChanged = sig !== m.sig;
     const change = changeSig(sig);
     const bars = Math.max(loopBars(m), tune.bars), bar = barSteps(m);
-    setBars(m, bars);
+    setBars(m, bars, roundsNow());
     setTrack(m, ti, tune.steps.map((v, i) => (i < bars * bar ? tune.steps[i % (tune.bars * bar)] : null)));
     soundSel = slot; sel = ti; page = 0;
     remember();
@@ -484,7 +515,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
 
   async function startCatch() {
     if (player.playing) { player.stop(); recording = false; drawMachine(); }
-    stopOthers(); sampler.stop();
+    stopOthers(); sampler.stop(); player.hush();
     try {
       mic = await startMic((f) => showLevel(f.input), { ctx: getCtx() });
     } catch (e) {
@@ -495,12 +526,14 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     $('fs-rec').classList.add('on');
     $('fs-rec-label').textContent = 'Stop';
     $('fs-meter').hidden = false;
-    micTimer = setTimeout(stopCatch, (MAX_SECONDS + 0.6) * 1000);
+    const began = performance.now();
+    micClock = setInterval(() => { $('fs-rec-label').textContent = `Stop · ${Math.floor((performance.now() - began) / 1000)} s`; }, 250);
+    micTimer = setTimeout(stopCatch, (TAKE_SECONDS + 0.6) * 1000);
   }
 
   function stopCatch() {
     if (!mic) return;
-    clearTimeout(micTimer);
+    clearTimeout(micTimer); clearInterval(micClock);
     const rec = mic.stop();
     mic = null;
     $('fs-rec').classList.remove('on');
@@ -529,26 +562,37 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   /** Put a sound into the chosen slot (the first empty one if a drum row is chosen). */
   function place(slot) {
     if (isDrum(m.tracks[sel]) && slots[soundSel]) { const free = slots.findIndex((s) => !s); if (free >= 0) soundSel = free; }
+    const old = slots[soundSel];
     slots[soundSel] = slot;
     sel = trackOfSlot(soundSel);
+    // Hits keep the note they were tapped at. For a take that would be a speed-up or slow-down
+    // left over from the sound before it, so the row moves to the new sound's own note.
+    if (old && (old.take || slot.take)) shiftTrack(m, sel, Math.round(slot.pitch.midi) - Math.round(old.pitch.midi));
     remember();
     drawAll();
   }
 
   function useNew(samples, sampleRate, { name }) {
-    const cut = levelSound(trimSound(samples, sampleRate));
+    const whole = trimSound(samples, sampleRate, { maxSeconds: Infinity });
+    const cut = levelSound(trimSound(samples, sampleRate, { maxSeconds: TAKE_SECONDS }));
+    const over = whole.length > cut.length + sampleRate * 0.1 ? ` It’s the first ${TAKE_SECONDS} seconds: that’s the longest take a row holds.` : '';
     if (cut.length < sampleRate * 0.03) { say('That was too quiet to catch. Hold the phone closer and try again.', true); return; }
-    place({ original: cut, sound: cut, sampleRate, recipe: [], undo: [], pitch: soundPitch(cut, sampleRate), id: null, name, tags: [], kept: false });
-    const p = cur().pitch;
-    say(p.pitched ? `Caught it. It sounds like ${noteName(p.root)}, and it's on row ${rowName(m.tracks[sel])}.` : `Caught it. It has no clear note, so its brightness sets its pitch. It's on row ${rowName(m.tracks[sel])}.`);
-    sampler.load(cut, sampleRate, cur().pitch.midi);
-    sampler.playRaw();
+    const take = isTake(cut, sampleRate);
+    place({ original: cut, sound: cut, sampleRate, recipe: [], undo: [], pitch: take ? takePitch(cut, sampleRate) : soundPitch(cut, sampleRate), id: null, name, tags: [], kept: false, take });
+    const p = cur().pitch, row = m.tracks[sel];
+    if (take) say(`Got your whole take, ${secondsOf(cur()).toFixed(1)} seconds.${over} ${row.steps.slice(0, loopSteps(m)).some((v) => v != null) ? `It plays from the hits already on row ${rowName(row)}.` : `Tap a square on row ${rowName(row)} to start it there.`}`);
+    else say(p.pitched ? `Caught it. It sounds like ${noteName(p.root)}, and it's on row ${rowName(m.tracks[sel])}.` : `Caught it. It has no clear note, so its brightness sets its pitch. It's on row ${rowName(m.tracks[sel])}.`);
+    hear();
   }
 
   function slotFrom(original, sampleRate, meta) {
     const recipe = meta.recipe || [];
-    const sound = recipe.length ? applyRecipe(original, sampleRate, recipe) : levelSound(original);
-    return { original, sound, sampleRate, recipe, undo: [], pitch: soundPitch(sound, sampleRate), id: meta.id || null, name: meta.name || defaultSoundName(), tags: meta.tags || [], kept: !!meta.id, mono: !!meta.mono };
+    const take = !!meta.take;                          // sounds kept before takes existed stay one-shots
+    const sound = recipe.length ? applyRecipe(original, sampleRate, recipe, { take }) : levelSound(original);
+    // A take's home is the one it was kept with: read again, it could land on the note next door.
+    const pitch = !take ? soundPitch(sound, sampleRate)
+      : Number.isFinite(meta.root) ? { midi: meta.root, root: meta.root, cents: 0, pitched: !!meta.pitched, clarity: 1 } : takePitch(original, sampleRate);
+    return { original, sound, sampleRate, recipe, undo: [], pitch, take, id: meta.id || null, name: meta.name || defaultSoundName(), tags: meta.tags || [], kept: !!meta.id, mono: !!meta.mono };
   }
 
   function loadSaved(original, sampleRate, meta) {
@@ -559,11 +603,10 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   function setSound(samples) {
     const s = cur();
     s.sound = samples;
-    s.pitch = soundPitch(samples, s.sampleRate);
+    if (!s.take) s.pitch = soundPitch(samples, s.sampleRate);
     remember();
     drawAll();
-    sampler.load(samples, s.sampleRate, s.pitch.midi);
-    sampler.playRaw();
+    hear();
   }
 
   // ---------- Your sound ----------
@@ -573,12 +616,15 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     $('fs-sound-h').textContent = s ? `Sound ${soundSel + 1}: ${s.name}` : `Sound ${soundSel + 1}`;
     $('fs-loaded').hidden = !s;
     $('fs-hear').hidden = !s;
+    if (!hearing) $('fs-hear').textContent = '▶ Hear it';
     $('fs-intro').hidden = !!s;
     $('fs-rec-label').textContent = mic ? 'Stop' : s ? 'Catch a new one' : 'Catch a sound';
     if (!s) return;
     drawWave();
-    const p = s.pitch, secs = s.sound.length / s.sampleRate;
-    $('fs-note').innerHTML = p.pitched
+    const p = s.pitch, secs = secondsOf(s);
+    $('fs-note').innerHTML = s.take
+      ? `Your whole take${s.recipe.length ? '' : ', as you made it'} · ${secs.toFixed(1)} s`
+      : p.pitched
       ? `Sounds like <b>${esc(noteName(p.root))}</b>${Math.abs(p.cents) >= 10 ? ` <span class="hint">(${p.cents > 0 ? '+' : ''}${p.cents}¢)</span>` : ''} · ${secs.toFixed(1)} s`
       : `No clear note: its brightness sets its pitch · ${secs.toFixed(1)} s`;
     $('fs-muts').innerHTML = Object.entries(MUTATIONS).map(([op, mu]) => `<button type="button" class="fs-mut" data-op="${op}">${esc(mu.label)}</button>`).join('');
@@ -594,6 +640,17 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     $('fs-tune').disabled = !has;
     $('fs-chords').disabled = !has || !t.progression?.length;
     $('fs-tune-hint').textContent = has ? 'Your hummed tune and its chords, played with this sound.' : 'Hum a tune on the Hum tab first, then play it with this sound.';
+  }
+
+  /** Play the chosen sound as it is now. */
+  function hear() {
+    const s = cur();
+    if (!s) return;
+    player.hush();
+    sampler.load(s.sound, s.sampleRate, s.pitch.midi);
+    hearing = true;
+    $('fs-hear').textContent = '■ Stop';
+    sampler.playRaw({ onEnd: () => { hearing = false; $('fs-hear').textContent = '▶ Hear it'; } });
   }
 
   function drawWave() {
@@ -622,7 +679,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (!s) return;
     // Made from the original with the whole recipe, as Undo and the diary rebuild it, so the
     // sound you keep is exactly the one you heard (not one levelled and faded between steps).
-    const next = applyRecipe(s.original, s.sampleRate, [...s.recipe, ...recipe]);
+    const next = applyRecipe(s.original, s.sampleRate, [...s.recipe, ...recipe], { take: s.take });
     if (next.length < s.sampleRate * 0.02) { say('That mutation left almost nothing. Try another.', true); return; }
     s.undo.push(s.recipe);
     s.recipe = [...s.recipe, ...recipe];
@@ -634,7 +691,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const s = cur();
     s.recipe = recipe;
     s.kept = false; s.renameOnly = false;
-    setSound(recipe.length ? applyRecipe(s.original, s.sampleRate, recipe) : levelSound(s.original));
+    setSound(recipe.length ? applyRecipe(s.original, s.sampleRate, recipe, { take: s.take }) : levelSound(s.original));
   }
 
   const seed = () => (Math.random() * 2 ** 32) >>> 0;
@@ -661,9 +718,12 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
       id: uid(), name, createdAt: new Date().toISOString(), tags, root: s.pitch.root, pitched: s.pitch.pitched,
       recipe: s.recipe, seconds: Math.round((s.sound.length / s.sampleRate) * 100) / 100, sampleRate: s.sampleRate,
       mono: !!s.mono, // your humming voice plays one note at a time
+      take: !!s.take, // a hummed phrase plays whole, as it was hummed
     };
     try {
-      await addSound(record, encodeWav(s.original, s.sampleRate), encodeWav(s.sound, s.sampleRate));
+      const original = encodeWav(s.original, s.sampleRate);
+      // Unmutated, both are the same recording: stored once (a 30 s take is about 3 MB).
+      await addSound(record, original, s.recipe.length || s.sound !== s.original ? encodeWav(s.sound, s.sampleRate) : original);
       Object.assign(s, { id: record.id, name, tags, kept: true, renameOnly: false });
       say(`Kept ${name} in your sound diary. It comes back in the machine next time.`);
       remember();
@@ -678,7 +738,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const s = cur();
     if (!s) return;
     const name = $('fs-name').value.trim() || s.name || defaultSoundName();
-    const meta = { format: SOUND_FORMAT, version: 1, name, tags: parseTags($('fs-tags').value), recipe: s.recipe, root: s.pitch.root };
+    const meta = { format: SOUND_FORMAT, version: 1, name, tags: parseTags($('fs-tags').value), recipe: s.recipe, root: s.pitch.root, pitched: s.pitch.pitched, take: !!s.take };
     // The file plays anywhere as the sound you hear; opening it in Surilo brings it back.
     const bytes = s.recipe.length ? encodeWav(s.sound, s.sampleRate, { ...meta, recipe: [] }) : encodeWav(s.original, s.sampleRate, meta);
     share(new File([bytes], `${slugOf(name)}.surilo-sound.wav`, { type: 'audio/wav' }));
@@ -688,7 +748,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     const ti = trackOfSlot(soundSel);
     slots[soundSel] = null;
     clearTrack(m, ti);
-    sampler.stop();
+    sampler.stop(); player.hush();
     remember();
     drawAll();
   }
@@ -737,8 +797,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
       if (!slot) { say('That sound is gone.', true); await refreshDiary(); return; }
       place(slot);
       say(`${slot.name} is on row ${rowName(m.tracks[sel])}.`);
-      sampler.load(slot.sound, slot.sampleRate, slot.pitch.midi);
-      sampler.playRaw();
+      hear();
       $('pm').scrollIntoView({ behavior: 'smooth', block: 'start' });
     } catch { say('Couldn’t open that sound.', true); }
   }
@@ -751,7 +810,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (recording && !player.playing) togglePlay();
     drawMachine(); drawPads();
   });
-  const setTempo = (bpm) => { m.bpm = clampBpm(bpm); remember(); drawTempo(); drawHumLoop(); };
+  const setTempo = (bpm) => { m.bpm = clampBpm(bpm); remember(); drawTempo(); drawRowHint(); drawHumLoop(); };
   // − / + move by 1; hold to keep going, faster the longer you hold (as on the Hum tab).
   function holdToRepeat(btn, delta) {
     let timer = 0, held = 0;
@@ -786,7 +845,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
   root.querySelector('.pm-bars').addEventListener('click', (e) => {
     const b = e.target.closest('.pm-bar-len');
     if (!b) return;
-    setBars(m, Number(b.dataset.bars));
+    setBars(m, Number(b.dataset.bars), roundsNow());
     remember(); drawMachine();
   });
   $('pm').addEventListener('click', (e) => {
@@ -803,7 +862,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     say(`Bar ${page + 1} is now in every bar. Change any bar to make it different.`);
   });
   $('pm-vol').addEventListener('input', (e) => { m.tracks[sel].gain = clampGain(Number(e.target.value) / 100); remember(); });
-  $('pm-vol').addEventListener('change', () => { const t = m.tracks[sel]; if (!player.playing) player.tap(sel, isDrum(t) ? 0 : homeNote(t)); });
+  $('pm-vol').addEventListener('change', () => { const t = m.tracks[sel]; if (!player.playing && !slots[t.slot]?.take) player.tap(sel, isDrum(t) ? 0 : homeNote(t)); });
   $('pm-rows').addEventListener('click', (e) => { const b = e.target.closest('.pm-row'); if (b) select(Number(b.dataset.ti)); });
   $('pm-steps').addEventListener('click', (e) => { const b = e.target.closest('.pm-step'); if (b) tapStep(sel, Number(b.dataset.step)); });
   $('pm-grid').addEventListener('click', (e) => {
@@ -815,12 +874,13 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (b) tapStep(ti, Number(b.dataset.step));
   });
   $('pm-mute').addEventListener('click', () => { m.tracks[sel].mute = !m.tracks[sel].mute; remember(); drawMachine(); });
-  $('pm-clear-row').addEventListener('click', () => { clearTrack(m, sel); remember(); drawMachine(); });
+  $('pm-clear-row').addEventListener('click', () => { clearTrack(m, sel); if (!player.playing) player.hush(); remember(); drawMachine(); });
   $('pm-clear-all').addEventListener('click', (e) => {
     const b = e.currentTarget;
     if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Clear every row?'; setTimeout(() => { b.dataset.sure = ''; b.textContent = 'Clear all'; }, 3000); return; }
     b.dataset.sure = ''; b.textContent = 'Clear all';
     m.tracks.forEach((_, ti) => clearTrack(m, ti));
+    if (!player.playing) player.hush();
     remember(); drawMachine();
   });
   $('pm-save-loop').addEventListener('click', saveLoop);
@@ -842,7 +902,11 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
 
   $('fs-rec').addEventListener('click', () => (mic ? stopCatch() : startCatch()));
   $('fs-file').addEventListener('change', (e) => { openFile(e.target.files[0]); e.target.value = ''; });
-  $('fs-hear').addEventListener('click', () => { const s = cur(); if (!s) return; stopOthers(); sampler.load(s.sound, s.sampleRate, s.pitch.midi); sampler.playRaw(); });
+  $('fs-hear').addEventListener('click', () => {
+    if (hearing) { sampler.stop(); return; }           // a take can be long: tap again to stop
+    stopOthers();
+    hear();
+  });
   $('fs-chords').addEventListener('change', (e) => { withChords = e.target.checked; });
   // Whether the tune is playing: not sampler.playing, which is also true while a tapped pad rings.
   let tuneOn = false;
@@ -885,7 +949,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     if (b.dataset.act === 'file') {
       const rec = await getSound(id);
       if (!rec) return;
-      const meta = { format: SOUND_FORMAT, version: 1, name: rec.name, tags: rec.tags, recipe: rec.recipe, root: rec.root };
+      const meta = { format: SOUND_FORMAT, version: 1, name: rec.name, tags: rec.tags, recipe: rec.recipe, root: rec.root, pitched: rec.pitched, take: !!rec.take };
       const w = decodeWav(rec.recipe?.length ? rec.sound : rec.original);
       share(new File([encodeWav(w.samples, w.sampleRate, rec.recipe?.length ? { ...meta, recipe: [] } : meta)], `${slugOf(rec.name)}.surilo-sound.wav`, { type: 'audio/wav' }));
     }
@@ -941,7 +1005,7 @@ export function createFoundSounds({ root, getCtx, getTune, stopOthers, say, shar
     /** The section was opened: the hum's key or tune may have changed since. */
     show() { drawHumLoop(); drawPads(); drawSound(); drawSteps(); },
     /** The section was left: stop catching and playing. */
-    hide() { if (mic) stopCatch(); sampler.stop(); if (player.playing) { player.stop(); recording = false; drawMachine(); } },
+    hide() { if (mic) stopCatch(); sampler.stop(); player.hush(); if (player.playing) { player.stop(); recording = false; drawMachine(); } },
     get busy() { return !!mic; },
   };
 }

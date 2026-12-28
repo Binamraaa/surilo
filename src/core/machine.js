@@ -125,16 +125,22 @@ export function copyBar(m, from, ti = null) {
   return m;
 }
 
-/** Change the loop's length. Going longer repeats what's there, so the loop sounds the same. */
-export function setBars(m, bars) {
+/**
+ * Change the loop's length. Going longer repeats what's there, so the loop sounds the same.
+ * `rounds[ti]`: how many rounds of the old loop row ti takes to come round (trackRounds), so a
+ * long take is repeated only as often as it was heard.
+ */
+export function setBars(m, bars, rounds = []) {
   if (!BARS.includes(bars)) return m;
   const was = loopSteps(m), wasBars = loopBars(m);
   m.bars = bars;
   const now = loopSteps(m);
-  for (const t of m.tracks) {
-    for (let i = was; i < now; i++) t.steps[i] = t.steps[i % was];
-    for (let b = wasBars; b < bars; b++) t.tail[b] = [...t.tail[b % wasBars]];
-  }
+  m.tracks.forEach((t, ti) => {
+    const every = rounds[ti] || 1;
+    const heard = (k) => k % every === 0 && k + every <= bars / wasBars;   // k: which repeat of the old loop
+    for (let i = was; i < now; i++) t.steps[i] = heard(Math.floor(i / was)) ? t.steps[i % was] : null;
+    for (let b = wasBars; b < bars; b++) t.tail[b] = heard(Math.floor(b / wasBars)) ? [...t.tail[b % wasBars]] : [];
+  });
   return m;
 }
 
@@ -204,6 +210,47 @@ export function tuneSteps(notes, { barLen = BAR } = {}) {
 export function stepTimes(bpm, swing = false, steps = BAR) {
   const d = stepSeconds(bpm);
   return Array.from({ length: steps }, (_, i) => i * d + (swing && i % 2 ? SWING * d : 0));
+}
+
+/** Move every hit of a row by `semis`, the put-away ones too. */
+export function shiftTrack(m, ti, semis) {
+  const t = m.tracks[ti];
+  const move = (v) => (v == null ? null : Math.min(127, Math.max(0, Math.round(v + semis))));
+  t.steps = t.steps.map(move);
+  t.tail = t.tail.map((bar) => bar.map(move));
+  return m;
+}
+
+/**
+ * A take (a hummed phrase) with one hit in the loop is never cut: if it is longer than the loop
+ * it plays to its end, and starts again on the first round after that. A take may ring over the
+ * row's next hit by up to a beat, so a hum a touch longer than the loop still repeats every round.
+ * This is how many rounds of the loop one play of a take of `seconds` needs.
+ */
+export const takeOverlap = (bpm) => stepSeconds(bpm) * 4;
+export const takeRounds = (seconds, bpm, steps) => Math.max(1, Math.ceil((seconds - takeOverlap(bpm)) / loopSeconds(bpm, steps) - 1e-6));
+
+/** The steps of the loop that have a hit on track `t`. */
+const hitSteps = (m, t) => t.steps.slice(0, loopSteps(m)).flatMap((v, si) => (v == null ? [] : [si]));
+/** How many rounds track `ti` takes to come round again: 1, unless it holds one hit of a long take. */
+export function trackRounds(m, ti, src) {
+  const t = m.tracks[ti], hits = hitSteps(m, t);
+  if (!src?.take || !src.samples?.length || hits.length !== 1) return 1;
+  const rate = 2 ** ((t.steps[hits[0]] - src.home) / 12);
+  return takeRounds(src.samples.length / src.sampleRate / rate, m.bpm, loopSteps(m));
+}
+
+/**
+ * How many times round the loop a saved file goes: whole 4-bar phrases, and enough of them that
+ * every take plays whole and the file still repeats without a gap.
+ */
+export function fileLoops(m, sources, { maxSeconds = 120 } = {}) {
+  const base = Math.max(...BARS) / loopBars(m);
+  const rounds = m.tracks.map((t, ti) => (t.mute ? 1 : trackRounds(m, ti, sources[ti])));
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const n = rounds.reduce((a, b) => (a * b) / gcd(a, b), base);
+  if (n * loopSeconds(m.bpm, loopSteps(m)) <= maxSeconds) return n;
+  return Math.ceil(Math.max(...rounds) / base) * base;   // takes of awkward lengths: the longest one decides
 }
 
 /** The step nearest to `elapsed` seconds into the loop (for writing a live tap into it). */
@@ -328,7 +375,9 @@ export function drumKit(sampleRate) {
  * at 2^((n − home)/12) speed, a drum as is. Hits that ring past the end wrap round to
  * the start, so the file repeats seamlessly. A source with `mono: true` (a voice playing a
  * tune) sounds one note at a time: each hit stops, with a short fade, where its row's next
- * hit starts, as in playback.
+ * hit starts, as in playback. A source with `take: true` (a hummed phrase) does too, except that
+ * on its own in the row it plays to its end, over more than one round if it has to (trackRounds),
+ * and less than a beat of it is never cut off.
  */
 export function renderLoop(m, sources, { sampleRate = 48000, loops = 2 } = {}) {
   const steps = loopSteps(m);
@@ -340,8 +389,10 @@ export function renderLoop(m, sources, { sampleRate = 48000, loops = 2 } = {}) {
   m.tracks.forEach((t, ti) => {
     const src = sources[ti];
     if (t.mute || !src?.samples?.length) return;
-    const hits = t.steps.slice(0, steps).map((v, si) => (v == null ? null : si)).filter((si) => si != null);
-    for (let loop = 0; loop < loops; loop++) {
+    const hits = hitSteps(m, t);
+    const rounds = trackRounds(m, ti, src), whole = src.take && hits.length === 1;
+    for (let loop = 0; loop < loops; loop += rounds) {
+      if (loop && loop + rounds > loops) break;            // no room for it whole before the file ends
       hits.forEach((si, h) => {
         const v = t.steps[si];
         const start = Math.round((loop * loopLen + times[si]) * sampleRate);
@@ -349,11 +400,12 @@ export function renderLoop(m, sources, { sampleRate = 48000, loops = 2 } = {}) {
         const x = src.samples;
         let len = Math.floor((x.length - 1) / rate);
         let cut = false;
-        if (src.mono) {
+        if ((src.mono || src.take) && !whole) {
           // Until the row's next hit (round the loop for the last one).
           const next = h + 1 < hits.length ? times[hits[h + 1]] : loopLen + times[hits[0]];
           const room = Math.round((next - times[si]) * sampleRate);
-          if (room < len) { len = room; cut = true; }
+          const over = src.take ? takeOverlap(m.bpm) * sampleRate : 0;   // a take's last beat may ring over
+          if (room + over < len) { len = room; cut = true; }
         }
         for (let k = 0; k < len; k++) {
           const p = k * rate, i = Math.floor(p), f = p - i;

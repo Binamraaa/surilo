@@ -14,7 +14,8 @@
 
 import { analyseBuffer, midiToHz, hzToMidi } from './pitch.js';
 
-export const MAX_SECONDS = 4;           // a found sound is a short one-shot
+export const MAX_SECONDS = 4;           // up to here a caught sound can be a one-shot, tuned to its note
+export const TAKE_SECONDS = 30;         // the longest catch: a hummed phrase is kept whole
 const MAJOR = [0, 2, 4, 5, 7, 9, 11];
 const MINOR = [0, 2, 3, 5, 7, 8, 10];   // natural minor
 
@@ -202,6 +203,35 @@ export function soundPitch(samples, sampleRate) {
   return { midi, root, cents: Math.round((midi - root) * 100), pitched: true, clarity: Math.round(clarity * 100) / 100 };
 }
 
+/**
+ * Is this catch a take (a hummed phrase, or anything long) rather than a one-shot (a tap, a
+ * glass, one held note)? A take plays in the loop exactly as it was caught: at its own speed,
+ * to its end. A one-shot is retuned to the nearest note, which would shift a hum by up to half
+ * a semitone and change its speed. A take is anything over MAX_SECONDS, or a voice of a second
+ * or more that moves between notes.
+ */
+export function isTake(samples, sampleRate) {
+  const seconds = samples.length / sampleRate;
+  if (seconds > MAX_SECONDS) return true;
+  if (seconds < 1) return false;
+  const frames = analyseBuffer(samples, sampleRate);
+  const top = frames.reduce((a, f) => Math.max(a, f.level || 0), 0);
+  const loud = frames.filter((f) => (f.level || 0) > top * 0.1);
+  const sung = loud.filter((f) => f.midi != null).map((f) => f.midi).sort((a, b) => a - b);
+  if (sung.length < 5 || sung.length / loud.length < 0.6) return false;
+  return sung[Math.floor(sung.length * 0.9)] - sung[Math.floor(sung.length * 0.1)] >= 1.5;
+}
+
+/**
+ * A take's home: the whole note its hits are written at, which plays it at its own speed (other
+ * notes play the whole take higher or lower). Read from its first seconds, once: it stays the
+ * same however the take is mutated, so a hit at home is always the take as it sounds.
+ */
+export function takePitch(samples, sampleRate) {
+  const p = soundPitch(samples.subarray(0, Math.round(MAX_SECONDS * sampleRate)), sampleRate);
+  return { ...p, midi: p.root, cents: 0 };
+}
+
 /** Distance between two notes ignoring octaves, −6…+6 semitones. */
 const wrapSemis = (d) => ((((d + 6) % 12) + 12) % 12) - 6;
 
@@ -260,16 +290,18 @@ export function padNotes(key, root, count = 8) {
 }
 
 // ---------- Mutations ----------
-// Each takes (samples, sampleRate, params) and returns new samples.
+// Each takes (samples, sampleRate, params) and returns new samples, at most `limit` seconds
+// (applyRecipe sets it: 8 s for a one-shot, twice its own length for a take).
+const LIMIT = MAX_SECONDS * 2;
 
 function reverse(x) { return x.slice().reverse(); }
 
 /** Granular stretch: overlapping grains, read slower (or faster) than they're written. */
-function stretch(x, sr, { factor = 2, grainMs = 80, jitter = 0.3, seed = 1 }) {
+function stretch(x, sr, { factor = 2, grainMs = 80, jitter = 0.3, seed = 1, limit = LIMIT }) {
   const r = rng(seed);
   const g = Math.max(32, Math.round((grainMs / 1000) * sr));
   const hop = Math.floor(g / 2);
-  const n = Math.min(Math.round(x.length * factor), Math.round(MAX_SECONDS * 2 * sr));
+  const n = Math.min(Math.round(x.length * factor), Math.round(limit * sr));
   const out = new Float32Array(n + g);
   const win = Float32Array.from({ length: g }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / g));
   for (let w = 0; w < n; w += hop) {
@@ -282,11 +314,11 @@ function stretch(x, sr, { factor = 2, grainMs = 80, jitter = 0.3, seed = 1 }) {
 }
 
 /** Pitch bend: the sound slides by `semis` over its length (read faster or slower as it goes). */
-function bend(x, sr, { semis = -12, curve = 1 }) {
+function bend(x, sr, { semis = -12, curve = 1, limit = LIMIT }) {
   const out = [];
   let pos = 0;
   const len = x.length;
-  while (pos < len - 1 && out.length < MAX_SECONDS * 2 * sr) {
+  while (pos < len - 1 && out.length < limit * sr) {
     const p = pos / len;
     const rate = 2 ** ((semis * p ** curve) / 12);
     const i = Math.floor(pos), f = pos - i;
@@ -297,7 +329,7 @@ function bend(x, sr, { semis = -12, curve = 1 }) {
 }
 
 /** Glitch: chop into slices; repeat, reverse or drop some of them. */
-function glitch(x, sr, { sliceMs = 60, seed = 1, repeat = 0.35, flip = 0.25, drop = 0.1 }) {
+function glitch(x, sr, { sliceMs = 60, seed = 1, repeat = 0.35, flip = 0.25, drop = 0.1, limit = LIMIT }) {
   const r = rng(seed);
   const s = Math.max(16, Math.round((sliceMs / 1000) * sr));
   const parts = [];
@@ -309,7 +341,7 @@ function glitch(x, sr, { sliceMs = 60, seed = 1, repeat = 0.35, flip = 0.25, dro
     parts.push(slice);
     if (u > 1 - repeat) { const times = 1 + Math.floor(r() * 3); for (let k = 0; k < times; k++) parts.push(slice); }
   }
-  const total = Math.min(parts.reduce((a, p) => a + p.length, 0), Math.round(MAX_SECONDS * 2 * sr));
+  const total = Math.min(parts.reduce((a, p) => a + p.length, 0), Math.round(limit * sr));
   const out = new Float32Array(total);
   let o = 0;
   for (const p of parts) {
@@ -343,9 +375,9 @@ function metal(x, sr, { hz = 180, mix = 1 }) {
 }
 
 /** Echo: a few fading repeats. */
-function echo(x, sr, { ms = 140, feedback = 0.45, repeats = 4 }) {
+function echo(x, sr, { ms = 140, feedback = 0.45, repeats = 4, limit = LIMIT }) {
   const d = Math.round((ms / 1000) * sr);
-  const out = new Float32Array(Math.min(x.length + d * repeats, Math.round(MAX_SECONDS * 2 * sr)));
+  const out = new Float32Array(Math.min(x.length + d * repeats, Math.round(limit * sr)));
   for (let k = 0, g = 1; k <= repeats; k++, g *= feedback) {
     for (let i = 0; i < x.length && i + k * d < out.length; i++) out[i + k * d] += x[i] * g;
   }
@@ -391,13 +423,17 @@ export function randomRecipe(seed) {
   return chosen.map((op, i) => pickStep(op, (seed + i * 101) >>> 0));
 }
 
-/** Run a recipe on a sound; the result is faded and brought back to an even level. */
-export function applyRecipe(samples, sampleRate, recipe) {
+/**
+ * Run a recipe on a sound; the result is faded and brought back to an even level. `take`: the
+ * sound is a take, so a mutation may make it longer than a one-shot is allowed to get.
+ */
+export function applyRecipe(samples, sampleRate, recipe, { take = false } = {}) {
   let x = samples;
+  const limit = take ? Math.max(LIMIT, (samples.length / sampleRate) * 2) : LIMIT;
   for (const step of recipe) {
     const m = MUTATIONS[step.op];
     if (!m || !x.length) continue;
-    x = m.run(x, sampleRate, step);
+    x = m.run(x, sampleRate, { ...step, limit });
   }
   return x.length ? fade(levelSound(x), sampleRate) : new Float32Array(0);
 }

@@ -5,7 +5,7 @@
 // the page is busy. Tempo, swing, mutes and hits are read live, so changes are heard
 // on the next step. Shares the app's AudioContext but has its own output and stop.
 
-import { stepSeconds, SWING, barSteps, loopSteps, moveStep, isDrum, MONO_FADE } from '../core/machine.js';
+import { stepSeconds, SWING, barSteps, loopSteps, moveStep, isDrum, MONO_FADE, takeOverlap } from '../core/machine.js';
 
 const AHEAD = 0.12, TICK = 25;
 
@@ -22,7 +22,7 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
   const booked = [];                    // {step, time}, for the playhead and for live taps
   const voices = new Set();
   const buffers = new WeakMap();        // samples → AudioBuffer
-  const lastOf = new Map();             // track → its latest {s, g}, for rows that play one note at a time
+  const lastOf = new Map();             // track → its latest hit {s, g, …}, for rows that play one at a time (a voice, a take)
 
   const output = (c) => {
     if (out?.context === c) return out;
@@ -45,30 +45,39 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
     return b;
   }
 
-  /** One hit of track `ti` at `value`, at audio time `when`. */
-  function hit(ti, value, when) {
+  /** Fade out the hit `e` of a one-at-a-time row at audio time `at`. */
+  function cut(e, at) {
+    try {
+      e.g.gain.setValueAtTime(e.gain, at);
+      e.g.gain.linearRampToValueAtTime(0, at + MONO_FADE);
+      e.s.stop(at + MONO_FADE + 0.01);
+    } catch { /* already finished */ }
+  }
+
+  /** One hit of track `ti` at `value`, at audio time `when`; `step` = where it is in the loop (null from a pad). */
+  function hit(ti, value, when, step = null) {
     const m = getMachine(), t = m.tracks[ti], src = sourceFor(ti);
     if (!t || !src?.samples?.length) return;
     const c = getCtx();
+    const at = Math.max(when, c.currentTime);
+    const rate = isDrum(t) ? 1 : 2 ** ((value - src.home) / 12);
+    const prev = src.mono || src.take ? lastOf.get(ti) : null;
+    // The same hit of a take coming round again: let the take finish, and start again on the
+    // first round after that. Close to its end (a beat), its tail rings on over the new start.
+    const again = !!prev && src.take && step != null && prev.step === step && prev.value === value && prev.samples === src.samples;
+    const ringsOn = !!prev && src.take && step != null && prev.samples === src.samples && prev.end - at <= takeOverlap(m.bpm);
+    if (again && !ringsOn) return;
     const s = c.createBufferSource();
     s.buffer = bufferFor(c, src);
-    s.playbackRate.value = isDrum(t) ? 1 : 2 ** ((value - src.home) / 12);
+    s.playbackRate.value = rate;
     const g = c.createGain();
     g.gain.value = t.gain;
     s.connect(g); g.connect(output(c));
-    const at = Math.max(when, c.currentTime);
     // A voice playing a tune (mono) sounds one note at a time: the note before fades out
     // as this one starts, as in the saved loop file (renderLoop).
-    if (src.mono) {
-      const prev = lastOf.get(ti);
-      if (prev) {
-        try {
-          prev.g.gain.setValueAtTime(t.gain, at);
-          prev.g.gain.linearRampToValueAtTime(0, at + MONO_FADE);
-          prev.s.stop(at + MONO_FADE + 0.01);
-        } catch { /* already finished */ }
-      }
-      lastOf.set(ti, { s, g });
+    if (src.mono || src.take) {
+      if (prev && !ringsOn) cut(prev, at);
+      lastOf.set(ti, { s, g, step, value, gain: t.gain, samples: src.samples, take: !!src.take, looped: step != null, end: at + src.samples.length / src.sampleRate / rate });
     }
     s.start(at);
     voices.add(s);
@@ -81,13 +90,26 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
     if (bar && now !== bar) {
       nextStep = moveStep(nextStep, bar, m);
       for (const b of booked) b.step = moveStep(b.step, bar, m);
+      for (const e of lastOf.values()) if (e.step != null) e.step = moveStep(e.step, bar, m);
     }
     bar = now;
+  }
+
+  /** A take can ring for many seconds: follow what happens to its row meanwhile. */
+  function followTakes(c, m) {
+    for (const [ti, e] of lastOf) {
+      if (!e.take) continue;
+      const t = m.tracks[ti];
+      // Muted, its hit taken away, or another sound in the row: it stops now.
+      if ((e.looped && (t.mute || t.steps[e.step] == null)) || sourceFor(ti)?.samples !== e.samples) { cut(e, c.currentTime); lastOf.delete(ti); continue; }
+      if (t.gain !== e.gain) { e.gain = t.gain; e.g.gain.setTargetAtTime(t.gain, c.currentTime, 0.02); }
+    }
   }
 
   function book() {
     const c = getCtx(), m = getMachine();
     followBar(m);
+    followTakes(c, m);
     // The timer stalled (screen locked, tab in the background): skip the steps that went by,
     // as the metronome does, instead of playing them all at once when it wakes.
     const late = c.currentTime - nextTime;
@@ -100,7 +122,7 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
       if (nextStep >= loopSteps(m)) nextStep = 0;   // the loop was made shorter while playing
       const d = stepSeconds(m.bpm);
       const at = nextTime + (m.swing && nextStep % 2 ? SWING * d : 0);
-      m.tracks.forEach((t, ti) => { const v = t.steps[nextStep]; if (v != null && !t.mute) hit(ti, v, at); });
+      m.tracks.forEach((t, ti) => { const v = t.steps[nextStep]; if (v != null && !t.mute) hit(ti, v, at, nextStep); });
       booked.push({ step: nextStep, time: at });
       if (booked.length > 16) booked.shift();   // enough to look back past the output delay
       nextStep = (nextStep + 1) % loopSteps(m);
@@ -143,6 +165,11 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
       lastOf.clear();
       onStep(null);
     },
+    /** Silence every take still ringing (one tapped while the loop was stopped). */
+    hush() {
+      const now = getCtx().currentTime;
+      for (const [ti, e] of lastOf) if (e.take) { cut(e, now); lastOf.delete(ti); }
+    },
     /** Play a hit now, as from a pad. Returns the loop step it lands nearest, if playing. */
     tap(ti, value) {
       const c = getCtx();
@@ -155,6 +182,9 @@ export function createMachinePlayer(getCtx, { getMachine, sourceFor, onStep = ()
       const heard = now - heardAfter(c);
       let best = null;
       for (const b of booked) if (!best || Math.abs(b.time - heard) < Math.abs(best.time - heard)) best = b;
+      // A take you play in is the hit that comes round at that step: it isn't started over there.
+      const e = lastOf.get(ti);
+      if (e?.take) e.step = best.step;
       return best.step;
     },
   };
