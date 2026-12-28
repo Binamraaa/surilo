@@ -144,7 +144,7 @@ body[data-view="sounds"] .player { display: none; }
 /* ---------- Notes in your hum ---------- */
 /* minmax(0, …): the piano roll scrolls inside the panel instead of widening the page. */
 #nb, #nb-edit { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
-#nb[hidden], #nb-edit[hidden] { display: none; }
+#nb[hidden], #nb-edit[hidden], #nb-split[hidden] { display: none; }
 #nb-split { justify-self: start; }
 #nb-roll { min-width: 0; }
 .nb-bar { display: grid; grid-template-columns: repeat(5, auto); justify-content: start; gap: 8px; }
